@@ -304,7 +304,7 @@ def gerar_termo(payload: GerarTermoRequest, current_user: dict = Depends(get_cur
         }
 
         # ---- colaborador -------------------------------------------------
-        cursor.execute("SELECT id, nome, cpf_cnpj FROM dim_pessoa WHERE id = %s LIMIT 1",
+        cursor.execute("SELECT id, nome, cpf_cnpj FROM slv_pessoa WHERE id = %s LIMIT 1",
                        (payload.id_colaborador,))
         colaborador = cursor.fetchone()
         if not colaborador:
@@ -404,7 +404,7 @@ def listar_emitidos(
             SELECT t.*, m.nome AS nome_modelo, p.nome AS nome_colaborador
             FROM termo_emitido t
             LEFT JOIN termo_modelo m ON m.id = t.id_modelo
-            LEFT JOIN dim_pessoa p ON p.id = t.id_colaborador
+            LEFT JOIN slv_pessoa p ON p.id = t.id_colaborador
             {where}
             ORDER BY t.gerado_em DESC
             LIMIT %s OFFSET %s
