@@ -203,6 +203,9 @@ def get_resumo_estoque(
                COALESCE(SUM(q.qtd_estoque * COALESCE(pr.venda_varejo, 0)), 0) AS valor_venda,
                SUM(CASE WHEN q.qtd_estoque > 0 THEN 1 ELSE 0 END) AS produtos_com_saldo,
                SUM(CASE WHEN q.qtd_estoque = 0 THEN 1 ELSE 0 END) AS itens_sem_saldo,
+               SUM(CASE WHEN q.qtd_estoque < 0 THEN 1 ELSE 0 END) AS itens_saldo_negativo,
+               SUM(CASE WHEN pr.custo_medio IS NULL THEN 1 ELSE 0 END) AS itens_sem_custo,
+               SUM(CASE WHEN pr.venda_varejo IS NULL THEN 1 ELSE 0 END) AS itens_sem_preco_venda,
                MAX(q.atualizado_em) AS ultima_atualizacao
         {_FROM}
         WHERE {where}
@@ -247,17 +250,17 @@ def get_resumo_estoque(
         params,
         fetchall=True,
     )
-    quantidade = float(totais.get("quantidade_total") or 0)
-    valor_custo = float(totais.get("valor_custo") or 0)
     return jsonable_encoder({
         "totais": {
-            "quantidade_total": quantidade,
+            "quantidade_total": float(totais.get("quantidade_total") or 0),
             "produtos": int(totais.get("produtos") or 0),
-            "valor_custo": valor_custo,
+            "valor_custo": float(totais.get("valor_custo") or 0),
             "valor_venda": float(totais.get("valor_venda") or 0),
             "produtos_com_saldo": int(totais.get("produtos_com_saldo") or 0),
             "itens_sem_saldo": int(totais.get("itens_sem_saldo") or 0),
-            "custo_medio": valor_custo / quantidade if quantidade else 0,
+            "itens_saldo_negativo": int(totais.get("itens_saldo_negativo") or 0),
+            "itens_sem_custo": int(totais.get("itens_sem_custo") or 0),
+            "itens_sem_preco_venda": int(totais.get("itens_sem_preco_venda") or 0),
             "ultima_atualizacao": totais.get("ultima_atualizacao"),
         },
         "por_empresa": por_empresa,
