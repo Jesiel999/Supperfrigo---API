@@ -10,5 +10,5 @@ router_toners = criar_router_cadastro_simples(
     "toner", "/api/toners", "Toners", "toner"
 )
 router_departamentos = criar_router_cadastro_simples(
-    "dim_departamento", "/api/departamentos", "Departamentos", "departamento"
+    "departamento", "/api/departamentos", "Departamentos", "departamento"
 )

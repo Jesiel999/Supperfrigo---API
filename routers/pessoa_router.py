@@ -27,8 +27,8 @@ def _buscar_pessoa(cursor, pessoa_id: int):
             nome,
             cpf_cnpj,
             sexo,
-            colaborador
-        FROM dim_pessoa
+            eh_colaborador AS colaborador
+        FROM slv_pessoa
         WHERE id = %s
         LIMIT 1
     """, (pessoa_id,))
@@ -51,8 +51,8 @@ def _buscar_pessoa_por_cpf(cursor, cpf_cnpj: str):
             nome,
             cpf_cnpj,
             sexo,
-            colaborador
-        FROM dim_pessoa
+            eh_colaborador AS colaborador
+        FROM slv_pessoa
         WHERE cpf_cnpj = %s
         LIMIT 1
     """, (cpf_cnpj,))
@@ -69,21 +69,21 @@ def listar_pessoas(
     conn=Depends(connection_mysql),
 ):
     """
-    Por padrão retorna só quem tem `colaborador = 1` (é essa a coluna
+    Por padrão retorna só quem tem `eh_colaborador = 1` (é essa a coluna
     que define quem aparece na tela de Colaboradores).
     """
     cursor = conn.cursor(dictionary=True)
 
     try:
         sql = """
-            SELECT id, nome, cpf_cnpj, sexo, colaborador
-            FROM dim_pessoa
+            SELECT id, nome, cpf_cnpj, sexo, eh_colaborador AS colaborador
+            FROM slv_pessoa
             WHERE 1 = 1
         """
         params = []
 
         if colaborador is not None:
-            sql += " AND colaborador = %s"
+            sql += " AND eh_colaborador = %s"
             params.append(1 if colaborador else 0)
 
         if busca:
@@ -132,12 +132,12 @@ def criar_pessoa(
 ):
     """
     Antes de inserir, verifica se já existe uma pessoa com esse
-    cpf_cnpj (a coluna é UNIQUE em dim_pessoa, então um INSERT direto
+    cpf_cnpj (a coluna é UNIQUE em slv_pessoa, então um INSERT direto
     estouraria erro de integridade em vez de uma mensagem clara):
 
     - CPF já existe E já é colaborador  -> 409, não duplica.
     - CPF já existe mas não é colaborador (ex.: já era cliente/fornecedor
-      na base) -> reaproveita a linha, só marca colaborador = 1 e
+      na base) -> reaproveita a linha, só marca eh_colaborador = 1 e
       atualiza nome/sexo se vierem preenchidos. Não cria uma pessoa nova.
     - CPF não existe (ou não foi informado) -> cria normalmente.
     """
@@ -159,11 +159,11 @@ def criar_pessoa(
             # Pessoa já existia na base (ex.: cliente) mas ainda não era
             # colaborador — reaproveita a linha em vez de duplicar.
             cursor.execute("""
-                UPDATE dim_pessoa
+                UPDATE slv_pessoa
                 SET
                     nome = %s,
                     sexo = %s,
-                    colaborador = 1
+                    eh_colaborador = 1
                 WHERE id = %s
             """, (
                 payload.nome or pessoa_existente["nome"],
@@ -176,7 +176,7 @@ def criar_pessoa(
             return _buscar_pessoa(cursor, pessoa_existente["id"])
 
         cursor.execute("""
-            INSERT INTO dim_pessoa (nome, cpf_cnpj, sexo, colaborador)
+            INSERT INTO slv_pessoa (nome, cpf_cnpj, sexo, eh_colaborador)
             VALUES (%s, %s, %s, %s)
         """, (
             payload.nome,
@@ -209,7 +209,7 @@ def tornar_colaborador(
     conn=Depends(connection_mysql),
 ):
     """
-    Marca como colaborador uma pessoa que já existe em dim_pessoa
+    Marca como colaborador uma pessoa que já existe em slv_pessoa
     (ex.: sincronizada de outro sistema como cliente/fornecedor),
     identificada pelo CPF/CNPJ. Não cria pessoa nova — se o CPF não
     existir na base, retorna 404.
@@ -232,8 +232,8 @@ def tornar_colaborador(
             )
 
         cursor.execute("""
-            UPDATE dim_pessoa
-            SET colaborador = 1
+            UPDATE slv_pessoa
+            SET eh_colaborador = 1
             WHERE id = %s
         """, (pessoa["id"],))
 
@@ -278,12 +278,15 @@ def atualizar_pessoa(
                     detail=f"Já existe outra pessoa cadastrada com o CPF/CNPJ {dados['cpf_cnpj']}."
                 )
 
+        if "colaborador" in dados:
+            dados["eh_colaborador"] = dados.pop("colaborador")
+
         set_clause = ", ".join(f"{campo} = %s" for campo in dados)
         valores = list(dados.values())
         valores.append(pessoa_id)
 
         cursor.execute(
-            f"UPDATE dim_pessoa SET {set_clause} WHERE id = %s",
+            f"UPDATE slv_pessoa SET {set_clause} WHERE id = %s",
             valores
         )
 
@@ -310,7 +313,7 @@ def excluir_pessoa(
 ):
     """
     Soft delete: só desmarca `colaborador`, nunca apaga a linha de
-    dim_pessoa — ela pode estar referenciada em equipamento_movimentacao,
+    slv_pessoa — ela pode estar referenciada em equipamento_movimentacao,
     parque_tecnologico.id_colaborador e chip.id_colaborador.
     """
     cursor = conn.cursor(dictionary=True)
@@ -319,8 +322,8 @@ def excluir_pessoa(
         _buscar_pessoa(cursor, pessoa_id)
 
         cursor.execute("""
-            UPDATE dim_pessoa
-            SET colaborador = 0
+            UPDATE slv_pessoa
+            SET eh_colaborador = 0
             WHERE id = %s
         """, (pessoa_id,))
 

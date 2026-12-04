@@ -4,6 +4,7 @@ from auth.router import get_current_user
 from pydantic import BaseModel, ConfigDict
 
 router = APIRouter()
+api_router = APIRouter(prefix="/api")
 
 class Empresa(BaseModel):
     codigo_empresa: int
@@ -13,7 +14,9 @@ class EmpresasResponse(BaseModel):
     total: int
     empresas: list[Empresa]
 
-@router.get("/", response_model=EmpresasResponse)
+@router.get("", response_model=EmpresasResponse)
+@router.get("/", response_model=EmpresasResponse, include_in_schema=False)
+@api_router.get("/empresas-admin", response_model=EmpresasResponse)
 def listar_empresas(current_user: dict = Depends(get_current_user)):
     """Todas as empresas do dim_empresa, sem filtro nenhum.
     Usado pela tela de admin para escolher o que conceder a cada usuário.
