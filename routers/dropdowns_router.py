@@ -50,6 +50,7 @@ def listar_marcas(conn=Depends(connection_mysql),
                 id,
                 nome
             FROM marca
+            WHERE nome IS NOT NULL
             ORDER BY nome
         """)
 
@@ -82,13 +83,14 @@ def listar_modelos(
                 id,
                 nome
             FROM modelo
+            WHERE nome IS NOT NULL
         """
 
         params = []
 
         if id_marca is not None:
             sql += """
-                WHERE id_marca = %s
+                AND id_marca = %s
             """
             params.append(id_marca)
 
@@ -124,6 +126,7 @@ def listar_toners(conn=Depends(connection_mysql),
                 id,
                 nome
             FROM toner
+            WHERE nome IS NOT NULL
             ORDER BY nome
         """)
 
@@ -152,7 +155,8 @@ def listar_departamentos(conn=Depends(connection_mysql),
             SELECT
                 id,
                 nome
-            FROM dim_departamento
+            FROM departamento
+            WHERE nome IS NOT NULL
             ORDER BY nome
         """)
 
@@ -180,8 +184,9 @@ def listar_empresas(conn=Depends(connection_mysql),
         cursor.execute("""
             SELECT
                 codigo_empresa,
-                nome_empresa
-            FROM dim_empresa
+                COALESCE(NULLIF(nome_empresa, ''), NULLIF(nome_fantasia, ''),
+                         NULLIF(razao_social, ''), CAST(codigo_empresa AS CHAR)) AS nome_empresa
+            FROM slv_empresa
             ORDER BY nome_empresa
         """)
 

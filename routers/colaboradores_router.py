@@ -32,7 +32,7 @@ def equipamentos_do_colaborador(
             SELECT
                 id,
                 nome
-            FROM dim_pessoa
+            FROM slv_pessoa
             WHERE id = %s
             LIMIT 1
         """, (colaborador_id,))
@@ -81,7 +81,7 @@ def equipamentos_do_colaborador(
 
             FROM parque_tecnologico e
 
-            LEFT JOIN dim_empresa emp
+            LEFT JOIN slv_empresa emp
                 ON emp.codigo_empresa = e.id_empresa
 
             LEFT JOIN tipo_equipamento t
@@ -158,7 +158,7 @@ def chips_do_colaborador(
             SELECT
                 id,
                 nome
-            FROM dim_pessoa
+            FROM slv_pessoa
             WHERE id = %s
             LIMIT 1
         """, (colaborador_id,))
@@ -185,9 +185,9 @@ def chips_do_colaborador(
 
                 emp.nome_empresa AS nome_empresa
 
-            FROM chip c
+            FROM chips c
 
-            LEFT JOIN dim_empresa emp
+            LEFT JOIN slv_empresa emp
                 ON emp.codigo_empresa = c.id_empresa
 
             WHERE c.id_colaborador = %s

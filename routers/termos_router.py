@@ -214,12 +214,13 @@ def desativar_modelo(id_modelo: int):
 # ============================================================
 
 _SQL_EMPRESA = """
-    SELECT emp.codigo_empresa, emp.nome_empresa,
-           d.razao_social, d.nome_fantasia, d.cnpj, d.ie, d.endereco,
-           d.bairro, d.cidade, d.uf, d.cep, d.telefone
-    FROM dim_empresa emp
-    LEFT JOIN dim_empresa d ON d.codigo_empresa = emp.codigo_empresa
-    WHERE emp.codigo_empresa = %s
+    SELECT codigo_empresa,
+           COALESCE(NULLIF(nome_empresa, ''), NULLIF(nome_fantasia, ''),
+                    NULLIF(razao_social, ''), CAST(codigo_empresa AS CHAR)) AS nome_empresa,
+           razao_social, nome_fantasia, cnpj, ie, endereco,
+           bairro, cidade, uf, cep, telefone
+    FROM slv_empresa
+    WHERE codigo_empresa = %s
     LIMIT 1
 """
 
@@ -243,23 +244,18 @@ def salvar_dados_empresa(codigo_empresa: int, payload: EmpresaTermoDados):
     conn = connection_mysql()
     cursor = conn.cursor(dictionary=True)
     try:
-        cursor.execute("SELECT 1 FROM dim_empresa WHERE codigo_empresa = %s", (codigo_empresa,))
-        if not cursor.fetchone():
-            raise HTTPException(404, "Empresa não encontrada")
-
         dados = payload.model_dump()
-        colunas = list(dados.keys())
+        campos = ", ".join(f"{campo} = %s" for campo in dados)
         cursor.execute(
-            f"""
-            INSERT INTO dim_empresa (codigo_empresa, {", ".join(colunas)})
-            VALUES (%s, {", ".join(["%s"] * len(colunas))})
-            ON DUPLICATE KEY UPDATE {", ".join(f"{c} = VALUES({c})" for c in colunas)}
-            """,
-            (codigo_empresa, *dados.values()),
+            f"UPDATE slv_empresa SET {campos} WHERE codigo_empresa = %s",
+            (*dados.values(), codigo_empresa),
         )
-        conn.commit()
         cursor.execute(_SQL_EMPRESA, (codigo_empresa,))
-        return cursor.fetchone()
+        empresa = cursor.fetchone()
+        if not empresa:
+            raise HTTPException(404, "Empresa não encontrada")
+        conn.commit()
+        return empresa
     except HTTPException:
         conn.rollback()
         raise

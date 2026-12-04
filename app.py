@@ -42,14 +42,6 @@ app = FastAPI(
     version="1.0.0"
 )
 
-app.add_middleware(
-    CORSMiddleware,
-    allow_origins=["*"],
-    allow_credentials=True,
-    allow_methods=["*"],
-    allow_headers=["*"],
-)
-
 app.include_router(auth_router, prefix="/auth", tags=["Auth"])
 app.include_router(menu_router.router, prefix="", tags=["Menu"])
 app.include_router(pipeline_router.router, prefix="/pipeline", tags=["Pipeline"])
@@ -89,3 +81,13 @@ app.include_router(cadastros_router.router_departamentos)
 @app.get("/")
 def root():
     return {"status": "ETL API online"}
+
+
+# Aplica CORS também quando uma exceção não tratada vira uma resposta 500.
+app = CORSMiddleware(
+    app=app,
+    allow_origins=["*"],
+    allow_credentials=True,
+    allow_methods=["*"],
+    allow_headers=["*"],
+)
