@@ -30,7 +30,8 @@ from routers import (
     home_router,
     termos_router,
     estoque_veiculos_router,
-    pos_venda_router
+    pos_venda_router,
+    planejamento_router,
 )
 
 from auth.router import router as auth_router
@@ -43,6 +44,7 @@ app = FastAPI(
 )
 
 app.include_router(auth_router, prefix="/auth", tags=["Auth"])
+app.include_router(planejamento_router.router, prefix="/planejamento")
 app.include_router(menu_router.router, prefix="", tags=["Menu"])
 app.include_router(pipeline_router.router, prefix="/pipeline", tags=["Pipeline"])
 
