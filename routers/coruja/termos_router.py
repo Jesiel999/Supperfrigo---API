@@ -40,21 +40,17 @@ def _fechar(conn, cursor):
         except Exception:
             pass
 
-
 def _usuario(current_user) -> str:
     if isinstance(current_user, dict):
         return str(current_user.get("nome") or current_user.get("username")
                    or current_user.get("email") or current_user.get("id") or "")
     return str(current_user)
 
-
 def _ids_sql(ids: list[int]) -> str:
     return ", ".join(["%s"] * len(ids))
 
-
 def _nome_arquivo(texto: str) -> str:
     return re.sub(r"[^A-Za-z0-9_-]+", "_", texto).strip("_")[:40] or "termo"
-
 
 async def _ler_upload(arquivo: UploadFile, extensao: str) -> bytes:
     if not (arquivo.filename or "").lower().endswith(extensao):

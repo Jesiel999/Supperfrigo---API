@@ -1,9 +1,3 @@
-"""Sync the Supperfrigo 2027 planning demo from its official workbook.
-
-This importer is intentionally restricted to the local coruja_bi_test database
-and the 2027 plan for Corporativo → TI (or its former Supperfrigo scope). It refuses to replace data
-when any current action has progress/history or any KPI has measurements.
-"""
 from __future__ import annotations
 
 import json
@@ -222,14 +216,14 @@ def main(only_if_missing: bool = False):
         raise SystemExit("Proteção: a sincronização só pode usar DB_NAME=coruja_bi_test")
     sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
     from database.planejamento import connection
-    from routers.planejamento_router import STORAGE
+    from routers.coruja.planejamento_router import STORAGE
 
     auth = api("POST", "/auth/login", body={"username": "demo-admin", "password": demo_password()}, form=True)
     if not auth["usuario"].get("is_admin") or auth["usuario"].get("tenant_slug") != "demo-planejamento-local":
         raise RuntimeError("A carga exige a conta administrativa do tenant de demonstração do CORUJA.")
     token = auth["access_token"]
     user_id = int(auth["usuario"]["id"])
-    scopes = api("GET", "/api/planejamento/v1/scopes", token)
+    scopes = api("GET", "/planejamento/scopes", token)
     corporate_ids = {scope["escopo_id"] for scope in scopes
                      if scope["nome"].casefold() == "corporativo" and scope["tipo"] == "empresa"}
     matches = [scope for scope in scopes if scope["nome"] == "TI" and scope["tipo"] == "filial"
@@ -240,13 +234,13 @@ def main(only_if_missing: bool = False):
     if len(matches) != 1:
         raise RuntimeError(f"Esperava um escopo para o planejamento de TI; encontrados {len(matches)}")
     scope = matches[0]
-    plans = api("GET", "/api/planejamento/v1/plans", token)
+    plans = api("GET", "/planejamento/plans", token)
     matches = [plan for plan in plans if plan["ano"] == YEAR and plan["escopo_id"] == scope["escopo_id"]]
     if len(matches) > 1:
         raise RuntimeError("Há mais de um planejamento 2027 no escopo de TI; sincronização cancelada")
     if only_if_missing and matches:
         plan_id = int(matches[0]["planejamento_id"])
-        detail = api("GET", f"/api/planejamento/v1/plans/{plan_id}", token)
+        detail = api("GET", f"/planejamento/plans/{plan_id}", token)
         if detail["objetivos"] or detail["swot"] or detail["retrospectiva"] or detail["metas"]:
             print(json.dumps({"planejamento_id": plan_id, "sincronizado": False,
                               "motivo": "O plano já possui registros."}, ensure_ascii=False, indent=2))
@@ -255,12 +249,12 @@ def main(only_if_missing: bool = False):
     if matches:
         plan_id = int(matches[0]["planejamento_id"])
     else:
-        plan = api("POST", "/api/planejamento/v1/plans", token, {
+        plan = api("POST", "/planejamento/plans", token, {
             "escopo_id": scope["escopo_id"], "ano": YEAR, "titulo": PLAN_TITLE,
         })
         plan_id = int(plan["planejamento_id"])
 
-    detail = api("GET", f"/api/planejamento/v1/plans/{plan_id}", token)
+    detail = api("GET", f"/planejamento/plans/{plan_id}", token)
     if detail["escopo_id"] != scope["escopo_id"] or detail["ano"] != YEAR:
         raise RuntimeError("O planejamento selecionado não corresponde ao escopo de TI 2027")
     old_actions = [action for goal in detail["objetivos"] for action in goal["acoes"]]
@@ -269,7 +263,7 @@ def main(only_if_missing: bool = False):
             raise RuntimeError(f"A ação '{action['o_que']}' tem andamento; sincronização cancelada para preservar o progresso")
         if any(task["status"] != "a_fazer" or float(task["progresso_pct"]) != 0 for task in action.get("tarefas", [])):
             raise RuntimeError(f"A ação '{action['o_que']}' tem tarefa atualizada; sincronização cancelada")
-        if api("GET", f"/api/planejamento/v1/actions/{action['acao_id']}/history", token):
+        if api("GET", f"/planejamento/actions/{action['acao_id']}/history", token):
             raise RuntimeError(f"A ação '{action['o_que']}' tem histórico; sincronização cancelada")
 
     # Save a reviewable copy of the plan before replacing the unstarted demo seed.
@@ -374,7 +368,7 @@ def main(only_if_missing: bool = False):
         finally:
             cur.close()
 
-    final = api("GET", f"/api/planejamento/v1/plans/{plan_id}", token)
+    final = api("GET", f"/planejamento/plans/{plan_id}", token)
     counts = {
         "planejamento_id": plan_id,
         "titulo": final["titulo"],

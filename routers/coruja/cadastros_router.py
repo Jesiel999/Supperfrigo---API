@@ -1,4 +1,4 @@
-from routers.cadastros_simples_router import criar_router_cadastro_simples
+from routers.coruja.cadastros_simples_router import criar_router_cadastro_simples
 
 router_marcas = criar_router_cadastro_simples(
     "marca", "/api/marcas", "Marcas", "marca"

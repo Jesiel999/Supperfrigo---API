@@ -1,13 +1,12 @@
 import base64
 from pathlib import Path
 from tempfile import NamedTemporaryFile
-from fastapi import Body, File, Form, UploadFile
+from fastapi import Body, File, Form, UploadFile, APIRouter, Depends, HTTPException, Query, Request
 import os
 from decimal import Decimal
 from datetime import datetime
 import logging
 
-from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from fastapi.responses import StreamingResponse
 from fastapi.routing import APIRoute
 import io
@@ -46,13 +45,13 @@ class PlanningRoute(APIRoute):
         return handle
 
 
-router = APIRouter(tags=["Planejamento Anual"])
-v1_router = APIRouter(prefix="/v1", tags=["Planejamento Anual"], route_class=PlanningRoute)
+router = APIRouter(tags=["Planejamento Anual"], route_class=PlanningRoute)
 
 
 @router.get("/health")
 def health():
     return {"status": "ok", "service": "planejamento"}
+
 
 def _recalculate_goal(cur, goal_id: int) -> None:
     cur.execute(
@@ -96,8 +95,7 @@ def scope_access(user):
         (user["id"], user["tenant_id"], user["tenant_id"]),
     )
 
-
-@v1_router.get("/scopes")
+@router.get("/scopes")
 def list_scopes(user: dict = Depends(current_user)):
     access, params = scope_access(user)
     with cursor() as (_, cur):
@@ -115,7 +113,6 @@ def list_scopes(user: dict = Depends(current_user)):
         return list(scopes.values())
 
 
-# Count each objective once across the scope and its active descendants.
 PLAN_TOTALS = """
     arvore AS (
         SELECT escopo_id AS raiz, escopo_id AS unidade FROM acessiveis
@@ -145,17 +142,9 @@ PLAN_SUMMARY = """
       JOIN totais t ON t.escopo_id=p.escopo_id AND t.ano=p.ano
 """
 
-STORAGE = Path(os.getenv("CORUJA_PLANEJAMENTO_STORAGE") or Path(__file__).resolve().parents[1] / "storage" / "planejamento")
+STORAGE = Path(os.getenv("CORUJA_PLANEJAMENTO_STORAGE") or Path(__file__).resolve().parents[2] / "storage" / "planejamento")
 COVERS = STORAGE / "covers"
 ATTACHMENTS = STORAGE / "attachments"
-MAX_ATTACHMENT_BYTES = 25 * 1024 * 1024
-ALLOWED_ATTACHMENT_TYPES = {
-    "image/jpeg", "image/png", "image/webp", "image/gif", "application/pdf", "text/plain", "text/csv",
-    "application/msword", "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
-    "application/vnd.ms-excel", "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-    "application/vnd.ms-powerpoint", "application/vnd.openxmlformats-officedocument.presentationml.presentation",
-    "video/mp4", "video/webm", "video/quicktime",
-}
 MAX_ATTACHMENT_BYTES = 25 * 1024 * 1024
 ALLOWED_ATTACHMENT_TYPES = {
     "image/jpeg", "image/png", "image/webp", "image/gif", "application/pdf", "text/plain", "text/csv",
@@ -178,7 +167,7 @@ def attach_cover(plan, tenant_id):
         plan["capa"] = None
 
 
-@v1_router.put("/plans/{plan_id}/cover")
+@router.put("/plans/{plan_id}/cover")
 def save_cover(plan_id: int, data: bytes = Body(media_type="image/jpeg"), user: dict = Depends(current_user)):
     plan = get_plan_scope(plan_id, user["tenant_id"])
     require_scope(user, plan["escopo_id"], write=True)
@@ -192,7 +181,7 @@ def save_cover(plan_id: int, data: bytes = Body(media_type="image/jpeg"), user: 
     return {"salvo": True}
 
 
-@v1_router.get("/plans")
+@router.get("/plans")
 def list_plans(ano: int | None = Query(default=None, ge=2000, le=2200), user: dict = Depends(current_user)):
     access, params = scope_access(user)
     year_filter = " AND p.ano=%s" if ano is not None else ""
@@ -208,7 +197,7 @@ def list_plans(ano: int | None = Query(default=None, ge=2000, le=2200), user: di
         return plans
 
 
-@v1_router.post("/plans", status_code=201)
+@router.post("/plans", status_code=201)
 def create_plan(data: PlanCreate, user: dict = Depends(current_user)):
     require_scope(user, data.escopo_id, write=True)
     try:
@@ -235,7 +224,7 @@ def get_plan_scope(plan_id: int, tenant_id: int):
     return row
 
 
-@v1_router.get("/plans/{plan_id}")
+@router.get("/plans/{plan_id}")
 def plan_detail(plan_id: int, user: dict = Depends(current_user)):
     plan = get_plan_scope(plan_id, user["tenant_id"])
     require_scope(user, plan["escopo_id"])
@@ -272,7 +261,7 @@ def plan_detail(plan_id: int, user: dict = Depends(current_user)):
     return result
 
 
-@v1_router.post("/plans/{plan_id}/goals", status_code=201)
+@router.post("/plans/{plan_id}/goals", status_code=201)
 def add_goal(plan_id: int, data: GoalCreate, user: dict = Depends(current_user)):
     plan = get_plan_scope(plan_id, user["tenant_id"])
     require_scope(user, plan["escopo_id"], write=True)
@@ -283,7 +272,7 @@ def add_goal(plan_id: int, data: GoalCreate, user: dict = Depends(current_user))
     return {"objetivo_id": goal_id, "nome": data.nome, "progresso_pct": 0, "status": "planejado"}
 
 
-@v1_router.post("/plans/{plan_id}/targets", status_code=201)
+@router.post("/plans/{plan_id}/targets", status_code=201)
 def add_target(plan_id: int, data: TargetCreate, user: dict = Depends(current_user)):
     plan = get_plan_scope(plan_id, user["tenant_id"])
     require_scope(user, plan["escopo_id"], write=True)
@@ -296,7 +285,7 @@ def add_target(plan_id: int, data: TargetCreate, user: dict = Depends(current_us
     return {"meta_id": target_id, "nome": data.nome}
 
 
-@v1_router.patch("/targets/{target_id}/quarters/{quarter}")
+@router.patch("/targets/{target_id}/quarters/{quarter}")
 def update_target_actual(target_id: int, quarter: int, data: TargetActual, user: dict = Depends(current_user)):
     if quarter not in range(1,5): raise HTTPException(status_code=422,detail="Trimestre deve ser de 1 a 4")
     with cursor() as (_,cur):
@@ -314,7 +303,7 @@ def update_target_actual(target_id: int, quarter: int, data: TargetActual, user:
     return {"meta_id":target_id,"trimestre":quarter,"progresso_pct":progress}
 
 
-@v1_router.put("/goals/{goal_id}/quarters/{quarter}")
+@router.put("/goals/{goal_id}/quarters/{quarter}")
 def update_goal_quarter(goal_id: int, quarter: int, data: GoalQuarterUpdate, user: dict = Depends(current_user)):
     if quarter not in range(1,5): raise HTTPException(status_code=422,detail="Trimestre deve ser de 1 a 4")
     with cursor() as (_,cur):
@@ -334,7 +323,7 @@ def update_goal_quarter(goal_id: int, quarter: int, data: GoalQuarterUpdate, use
     return {"objetivo_id":goal_id,"trimestre":quarter,"progresso_pct":data.progresso_pct}
 
 
-@v1_router.put("/goals/{goal_id}/targets/{target_id}")
+@router.put("/goals/{goal_id}/targets/{target_id}")
 def link_goal_target(goal_id: int, target_id: int, data: GoalTargetLink, user: dict = Depends(current_user)):
     with cursor() as (_,cur):
         cur.execute("""SELECT p.escopo_id,p.planejamento_id FROM pln_objetivo o JOIN pln_planejamento p USING(planejamento_id)
@@ -352,7 +341,7 @@ def link_goal_target(goal_id: int, target_id: int, data: GoalTargetLink, user: d
     return {"objetivo_id":goal_id,"meta_id":target_id,"vinculado":True}
 
 
-@v1_router.post("/plans/{plan_id}/swot", status_code=201)
+@router.post("/plans/{plan_id}/swot", status_code=201)
 def add_swot(plan_id: int, data: SwotCreate, user: dict = Depends(current_user)):
     plan = get_plan_scope(plan_id, user["tenant_id"])
     require_scope(user, plan["escopo_id"], write=True)
@@ -363,7 +352,7 @@ def add_swot(plan_id: int, data: SwotCreate, user: dict = Depends(current_user))
     return {"swot_id": row_id}
 
 
-@v1_router.post("/plans/{plan_id}/retrospective", status_code=201)
+@router.post("/plans/{plan_id}/retrospective", status_code=201)
 def add_retrospective(plan_id: int, data: RetrospectiveCreate, user: dict = Depends(current_user)):
     plan = get_plan_scope(plan_id, user["tenant_id"])
     require_scope(user, plan["escopo_id"], write=True)
@@ -374,7 +363,7 @@ def add_retrospective(plan_id: int, data: RetrospectiveCreate, user: dict = Depe
     return {"retrospectiva_id":row_id}
 
 
-@v1_router.post("/goals/{goal_id}/kpis", status_code=201)
+@router.post("/goals/{goal_id}/kpis", status_code=201)
 def add_kpi(goal_id: int, data: KpiCreate, user: dict = Depends(current_user)):
     with cursor() as (_, cur):
         cur.execute("SELECT p.escopo_id FROM pln_objetivo o JOIN pln_planejamento p USING(planejamento_id) WHERE o.objetivo_id=%s AND p.tenant_id=%s", (goal_id,user["tenant_id"]))
@@ -391,7 +380,7 @@ def add_kpi(goal_id: int, data: KpiCreate, user: dict = Depends(current_user)):
     return {"kpi_id": kpi_id,"nome":data.nome,"progresso_pct":0}
 
 
-@v1_router.post("/kpis/{kpi_id}/measurements", status_code=201)
+@router.post("/kpis/{kpi_id}/measurements", status_code=201)
 def add_measurement(kpi_id: int, data: KpiMeasurement, user: dict = Depends(current_user)):
     with cursor() as (_, cur):
         cur.execute("""SELECT p.escopo_id,k.objetivo_id,k.valor_meta,k.direcao,k.origem_progresso
@@ -420,7 +409,7 @@ def add_measurement(kpi_id: int, data: KpiMeasurement, user: dict = Depends(curr
     return {"kpi_id":kpi_id,"valor_atual":data.valor_realizado,"progresso_pct":progress}
 
 
-@v1_router.post("/goals/{goal_id}/actions", status_code=201)
+@router.post("/goals/{goal_id}/actions", status_code=201)
 def add_action(goal_id: int, data: ActionCreate, user: dict = Depends(current_user)):
     with cursor() as (_, cur):
         cur.execute("SELECT p.escopo_id FROM pln_objetivo o JOIN pln_planejamento p USING(planejamento_id) WHERE o.objetivo_id=%s AND p.tenant_id=%s", (goal_id,user["tenant_id"]))
@@ -453,7 +442,7 @@ def refresh_execution(cur, goal_id, kpi_id):
     _recalculate_goal(cur, goal_id)
 
 
-@v1_router.patch("/actions/{action_id}/status")
+@router.patch("/actions/{action_id}/status")
 def move_action(action_id: int, status: str = Body(embed=True), user: dict = Depends(current_user)):
     if status not in ACTION_WEIGHTS:
         raise HTTPException(422, "Situação inválida")
@@ -484,7 +473,7 @@ def calendar_quarter(day):
     return day.year, (day.month - 1) // 3 + 1
 
 
-@v1_router.patch("/actions/{action_id}/extension")
+@router.patch("/actions/{action_id}/extension")
 def extend_action(action_id: int, data: ActionExtension, user: dict = Depends(current_user)):
     scope = history_scope(action_id, user, write=True)
     today = planning_date()
@@ -514,7 +503,7 @@ def extend_action(action_id: int, data: ActionExtension, user: dict = Depends(cu
     return {"acao_id": action_id, "quando_fim": data.novo_prazo}
 
 
-@v1_router.post("/actions/{action_id}/tasks", status_code=201)
+@router.post("/actions/{action_id}/tasks", status_code=201)
 def add_action_task(action_id: int, data: TaskCreate, user: dict = Depends(current_user)):
     with cursor() as (_,cur):
         cur.execute("""SELECT p.escopo_id FROM pln_acao_5w2h a JOIN pln_objetivo o USING(objetivo_id)
@@ -532,7 +521,7 @@ def add_action_task(action_id: int, data: TaskCreate, user: dict = Depends(curre
     return {"tarefa_id":task_id,"acao_id":action_id,"status":"a_fazer","progresso_pct":0}
 
 
-@v1_router.patch("/actions/{action_id}/actuals")
+@router.patch("/actions/{action_id}/actuals")
 def update_action_actuals(action_id: int, data: ActionActualUpdate, user: dict = Depends(current_user)):
     with cursor() as (_,cur):
         cur.execute("""SELECT p.escopo_id FROM pln_acao_5w2h a JOIN pln_objetivo o USING(objetivo_id)
@@ -553,7 +542,7 @@ def update_action_actuals(action_id: int, data: ActionActualUpdate, user: dict =
     return {"acao_id":action_id,"atualizado":True}
 
 
-@v1_router.patch("/tasks/{task_id}")
+@router.patch("/tasks/{task_id}")
 def update_task(task_id: int, data: TaskUpdate, user: dict = Depends(current_user)):
     with cursor() as (_, cur):
         cur.execute("""SELECT t.acao_id,a.objetivo_id,p.escopo_id FROM pln_tarefa t
@@ -596,7 +585,7 @@ def history_scope(action_id, user, write=False):
     return row["escopo_id"]
 
 
-@v1_router.get("/actions/{action_id}/history")
+@router.get("/actions/{action_id}/history")
 def action_history(action_id: int, user: dict = Depends(current_user)):
     history_scope(action_id,user)
     with cursor() as (_,cur):
@@ -611,7 +600,7 @@ def action_history(action_id: int, user: dict = Depends(current_user)):
         return rows
 
 
-@v1_router.post("/actions/{action_id}/history",status_code=201)
+@router.post("/actions/{action_id}/history",status_code=201)
 def comment_action(action_id: int, texto: str = Body(default="",max_length=4000), imagem: str = Body(default="",max_length=400000), user: dict = Depends(current_user)):
     history_scope(action_id,user,True)
     photo = None
@@ -630,7 +619,7 @@ def comment_action(action_id: int, texto: str = Body(default="",max_length=4000)
     return {"salvo":True}
 
 
-@v1_router.post("/actions/{action_id}/attachments", status_code=201)
+@router.post("/actions/{action_id}/attachments", status_code=201)
 async def upload_action_attachment(action_id: int, arquivo: UploadFile = File(...),
                                    texto: str = Form(default="", max_length=4000), user: dict = Depends(current_user)):
     history_scope(action_id,user,True)
@@ -665,7 +654,7 @@ async def upload_action_attachment(action_id: int, arquivo: UploadFile = File(..
             "tamanho_bytes":len(data),"tipo_mime":content_type}
 
 
-@v1_router.get("/attachments/{attachment_id}/download")
+@router.get("/attachments/{attachment_id}/download")
 def download_action_attachment(attachment_id:int,user:dict=Depends(current_user)):
     with cursor() as (_,cur):
         cur.execute("""SELECT a.*,p.escopo_id FROM pln_acao_anexo a JOIN pln_acao_historico h USING(historico_id)
@@ -681,7 +670,7 @@ def download_action_attachment(attachment_id:int,user:dict=Depends(current_user)
         headers={"Content-Disposition":f"attachment; filename*=UTF-8''{quote(row['nome_arquivo'])}",
                  "X-Content-Type-Options":"nosniff"})
 
-@v1_router.post("/goals/{goal_id}/deploy/{plan_id}",status_code=201)
+@router.post("/goals/{goal_id}/deploy/{plan_id}",status_code=201)
 def deploy_goal(goal_id:int, plan_id:int, user:dict=Depends(current_user)):
     target=get_plan_scope(plan_id,user["tenant_id"])
     require_scope(user,target["escopo_id"],write=True)
@@ -718,7 +707,7 @@ def deploy_goal(goal_id:int, plan_id:int, user:dict=Depends(current_user)):
         conn.commit()
     return {"objetivo_id":new_goal}
 
-@v1_router.put("/plans/{plan_id}/goals/{goal_id}")
+@router.put("/plans/{plan_id}/goals/{goal_id}")
 def edit_goal(plan_id:int, goal_id:int, data:GoalCreate, user:dict=Depends(current_user)):
     require_scope(user,get_plan_scope(plan_id,user["tenant_id"])["escopo_id"],write=True)
     with cursor() as (conn,c):
@@ -729,7 +718,7 @@ def edit_goal(plan_id:int, goal_id:int, data:GoalCreate, user:dict=Depends(curre
     return {"salvo":True}
 
 
-@v1_router.put("/plans/{plan_id}/swot/{item_id}")
+@router.put("/plans/{plan_id}/swot/{item_id}")
 def edit_swot(plan_id:int,item_id:int,data:SwotCreate,user:dict=Depends(current_user)):
     require_scope(user,get_plan_scope(plan_id,user["tenant_id"])["escopo_id"],write=True)
     with cursor() as (conn,c):
@@ -740,7 +729,7 @@ def edit_swot(plan_id:int,item_id:int,data:SwotCreate,user:dict=Depends(current_
     return {"salvo":True}
 
 
-@v1_router.put("/plans/{plan_id}/actions/{action_id}")
+@router.put("/plans/{plan_id}/actions/{action_id}")
 def edit_action(plan_id:int,action_id:int,data:ActionCreate,user:dict=Depends(current_user)):
     require_scope(user,get_plan_scope(plan_id,user["tenant_id"])["escopo_id"],write=True)
     if data.quando_fim < data.quando_inicio: raise HTTPException(422,"Revise o período da ação")
@@ -762,6 +751,3 @@ def edit_action(plan_id:int,action_id:int,data:ActionCreate,user:dict=Depends(cu
             refresh_execution(c,row["objetivo_id"],kpi)
         conn.commit()
     return {"salvo":True}
-
-
-router.include_router(v1_router, prefix="/api")

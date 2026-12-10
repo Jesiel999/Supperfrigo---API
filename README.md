@@ -13,7 +13,7 @@ No serviço de produção, configure `DB_HOST`, `DB_PORT`, `DB_NAME`, `DB_USER` 
 >>>>>>> 882a8d2a24f8f2bf4808a02dbb5b35f848723baf
 ## Planejamento Anual
 
-- `routers/planejamento_router.py` publica o módulo sob `/planejamento`.
+- `routers/coruja/planejamento_router.py` publica o módulo sob `/planejamento`. Use `GET /planejamento/scopes` para unidades e responsáveis, `GET /planejamento/plans` para ciclos e `GET /planejamento/health` para verificar o serviço.
 - `routers/schemas/planejamento.py` define os modelos de entrada.
 - `auth/planejamento.py` aplica os vínculos de acesso por escopo do tenant autenticado.
 - `database/planejamento.py` usa a conexão MySQL compartilhada pela aplicação.

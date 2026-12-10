@@ -1,4 +1,3 @@
-
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 from routers.sances.financeiro import (
@@ -13,25 +12,28 @@ from routers.sances.financeiro import (
 )
 
 from routers import (
+    financeiro_router,
+    usuarios_router,
+    telemetria_router,
+    estoque_router,
+    pessoa_router,
+    estoque_veiculos_router,
+    pos_venda_router,
+)
+
+from routers.coruja import (
+    cadastros_router,
+    empresas_router,
+    menu_router,
+    permissoes_router,
+    pipeline_router,
+    planejamento_router,
     chips_router,
     colaboradores_router,
     dropdowns_router,
     equipamentos_router,
-    pipeline_router,
-    financeiro_router,
-    usuarios_router,
-    permissoes_router,
-    empresas_router,
-    menu_router,
-    telemetria_router,
-    estoque_router,
-    cadastros_router,
-    pessoa_router,
     home_router,
     termos_router,
-    estoque_veiculos_router,
-    pos_venda_router,
-    planejamento_router,
 )
 
 from auth.router import router as auth_router
@@ -45,7 +47,6 @@ app = FastAPI(
 
 app.include_router(auth_router, prefix="/auth", tags=["Auth"])
 app.include_router(planejamento_router.router, prefix="/planejamento")
-app.include_router(planejamento_router.v1_router, prefix="/api/planejamento")
 app.include_router(menu_router.router, prefix="", tags=["Menu"])
 app.include_router(pipeline_router.router, prefix="/pipeline", tags=["Pipeline"])
 
