@@ -10,7 +10,7 @@ foreach ($pidValue in @([int]$state.apiPid, [int]$state.dashPid)) {
   if ($process -and ($process.CommandLine -match 'run_demo.py|ng.js')) { Stop-Process -Id $pidValue -Force -ErrorAction SilentlyContinue }
 }
 $moduleLink = Join-Path $dashDir 'node_modules'
-if (Test-Path -LiteralPath $moduleLink) {
+if ($state.nodeModulesTarget -and (Test-Path -LiteralPath $moduleLink)) {
   $entry = Get-Item -Force -LiteralPath $moduleLink
   if ($entry.LinkType -eq 'Junction' -and (Resolve-Path -LiteralPath $entry.Target).Path -eq (Resolve-Path -LiteralPath $state.nodeModulesTarget).Path) {
     Remove-Item -LiteralPath $moduleLink

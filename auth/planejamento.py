@@ -1,37 +1,15 @@
-import os
-
 from fastapi import Depends, HTTPException
-from fastapi.security import OAuth2PasswordBearer
-from jose import JWTError, jwt
 
 from auth.router import get_current_user
-from config.settings import SECRET_KEY, ALGORITHM
 from database.planejamento import cursor
 
 
-oauth2 = OAuth2PasswordBearer(tokenUrl="/auth/login")
-
-
-async def current_user(token: str = Depends(oauth2)) -> dict:
-    """Use the CORUJA runtime's JWT validation and tenant-aware identity."""
-    if os.getenv("DEMO_MODE", "0").lower() in {"1", "true", "yes"}:
-        try:
-            payload = jwt.decode(token, SECRET_KEY, algorithms=[ALGORITHM])
-        except JWTError:
-            raise HTTPException(status_code=401, detail="Token inválido ou expirado")
-        username, tenant_id = payload.get("sub"), payload.get("tenant_id")
-        with cursor() as (_, cur):
-            cur.execute("""SELECT u.id,u.username,u.nome,u.ativo,p.is_admin,p.nome AS perfil_nome
-                             FROM usuarios u JOIN perfil p ON p.id=u.perfil_id
-                            WHERE u.username=%s AND p.tenant_id=%s AND p.ativo=1""", (username, tenant_id))
-            user = cur.fetchone()
-        if not user or not user["ativo"]:
-            raise HTTPException(status_code=401, detail="Usuário inativo ou inexistente")
-        user["tenant_id"] = int(tenant_id)
-    else:
-        user = await get_current_user(token)
+def current_user(user: dict = Depends(get_current_user)) -> dict:
     if not user.get("id") or not user.get("tenant_id"):
         raise HTTPException(status_code=401, detail="Sessão sem usuário ou tenant")
+    permissions = (user.get("permissoes") or {}).get("planejamento_anual") or []
+    if not user["is_admin"] and "visualizar" not in permissions:
+        raise HTTPException(status_code=403, detail="Seu perfil não tem acesso ao Planejamento Anual.")
     perfil = (user.get("perfil_nome") or "").strip().casefold()
     return {**user, "is_diretor": perfil == "diretor", "is_gestao_geral": perfil in {"gestão geral", "gestao geral"}}
 

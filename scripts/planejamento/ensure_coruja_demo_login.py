@@ -1,7 +1,7 @@
 """Set up the planning demo identity for the integrated CORUJA login.
 
 Only targets coruja_bi_test. Reuses the generated local demo password and
-stores a normal password hash so API/auth/login can authenticate demo-admin.
+stores a normal password hash so the shared login can authenticate the test accounts.
 """
 from __future__ import annotations
 
@@ -39,22 +39,27 @@ def main() -> None:
     try:
         cur = db.cursor(dictionary=True)
         cur.execute(
-            """SELECT u.id, u.perfil_id, p.tenant_id, p.is_admin, t.slug
+            """SELECT u.id, u.username, u.perfil_id, p.tenant_id, p.is_admin
                FROM usuarios u
                JOIN perfil p ON p.id=u.perfil_id
                JOIN tenant t ON t.id=p.tenant_id
-               WHERE u.username='demo-admin'"""
+               WHERE t.slug='demo-planejamento-local' AND t.ativo=1
+                 AND u.username IN ('demo-admin', 'demo-supervisor')
+                 AND u.ativo=1 AND p.ativo=1"""
         )
-        user = cur.fetchone()
-        if not user or user["slug"] != "demo-planejamento-local" or not user["is_admin"]:
+        users = {row["username"]: row for row in cur.fetchall()}
+        if not users.get("demo-admin", {}).get("is_admin"):
             raise SystemExit("Expected local demo-admin with admin profile was not found")
+        if "demo-supervisor" not in users or users["demo-supervisor"]["is_admin"]:
+            raise SystemExit("Expected local demo-supervisor with restricted profile was not found")
 
-        cur.execute(
-            "SELECT usuario_id FROM usuario_tenant WHERE usuario_id=%s AND tenant_id=%s AND ativo=1",
-            (user["id"], user["tenant_id"]),
-        )
-        if not cur.fetchone():
-            raise SystemExit("Local demo-admin has no active tenant membership")
+        for user in users.values():
+            cur.execute(
+                "SELECT usuario_id FROM usuario_tenant WHERE usuario_id=%s AND tenant_id=%s AND ativo=1 LIMIT 1",
+                (user["id"], user["tenant_id"]),
+            )
+            if not cur.fetchone():
+                raise SystemExit(f"{user['username']} has no active membership in the test tenant")
 
         cur.execute(
             "SELECT table_type FROM information_schema.tables "
@@ -68,10 +73,14 @@ def main() -> None:
                    FROM slv_empresa"""
             )
 
-        cur.execute(
-            "UPDATE usuarios SET hashed_password=%s WHERE id=%s",
-            (pwd_context.hash(demo_password), user["id"]),
-        )
+        for user in users.values():
+            cur.execute(
+                "UPDATE usuarios SET hashed_password=%s WHERE id=%s",
+                (pwd_context.hash(demo_password, scheme="pbkdf2_sha256"), user["id"]),
+            )
+            cur.execute("""INSERT IGNORE INTO perfil_permissao (perfil_id, permissao_id)
+                   SELECT %s, p.id FROM permissao p JOIN modulo m ON m.id=p.modulo_id
+                    WHERE m.codigo='planejamento_anual' AND p.codigo='visualizar'""", (user["perfil_id"],))
         db.commit()
         cur.close()
     except Exception:
@@ -80,17 +89,16 @@ def main() -> None:
     finally:
         db.close()
 
-    response = requests.post(
-        "http://127.0.0.1:8000/auth/login",
-        data={"username": "demo-admin", "password": demo_password},
-        timeout=10,
-    )
-    if response.status_code != 200:
-        raise SystemExit(f"Integrated CORUJA login validation failed (HTTP {response.status_code})")
-    user = response.json().get("usuario", {})
-    if user.get("username") != "demo-admin" or not user.get("is_admin"):
-        raise SystemExit("Integrated login returned an unexpected demo identity")
-    print("Local integrated login validated: demo-admin / coruja_bi_test")
+    origin = os.getenv("PLANEJAMENTO_API", "http://127.0.0.1:8000").rstrip("/")
+    for username, expected in users.items():
+        response = requests.post(f"{origin}/auth/login",
+                                 data={"username": username, "password": demo_password}, timeout=10)
+        if response.status_code != 200:
+            raise SystemExit(f"Integrated CORUJA login failed for {username} (HTTP {response.status_code})")
+        user = response.json().get("usuario", {})
+        if user.get("username") != username or user.get("tenant_id") != expected["tenant_id"]:
+            raise SystemExit("Integrated login returned an unexpected demo identity")
+    print("Login do CORUJA validado para as contas de coruja_bi_test.")
 
 
 if __name__ == "__main__":

@@ -11,11 +11,6 @@ class PlanCreate(BaseModel):
     titulo: str = Field(min_length=3, max_length=180)
 
 
-class DemoLogin(BaseModel):
-    username: str = Field(pattern=r"^demo-(admin|supervisor)$")
-    password: str = Field(min_length=8, max_length=200)
-
-
 class GoalCreate(BaseModel):
     nome: str = Field(min_length=3, max_length=180)
     descricao: str | None = None
