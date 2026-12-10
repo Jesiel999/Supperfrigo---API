@@ -4,7 +4,12 @@ from tempfile import NamedTemporaryFile
 from fastapi import Body, File, Form, UploadFile
 import os
 from decimal import Decimal
+<<<<<<< HEAD
 from datetime import datetime
+=======
+from datetime import datetime, timedelta, timezone
+import hmac
+>>>>>>> bd4f962f3adc009589342e055d824c0d9d6daa18
 import logging
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
@@ -14,6 +19,10 @@ import io
 import uuid
 from urllib.parse import quote
 from zoneinfo import ZoneInfo
+<<<<<<< HEAD
+=======
+from jose import jwt
+>>>>>>> bd4f962f3adc009589342e055d824c0d9d6daa18
 from mysql.connector import Error, errorcode
 
 from auth.planejamento import current_user, require_scope
