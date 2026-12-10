@@ -3,5 +3,8 @@
 /logs
 __pycache__/
 /storage
+/scripts/planejamento/.env.demo
+/scripts/planejamento/.demo-pids.json
+/scripts/planejamento/demo-*.log
 Dockerfile
 docs.*
