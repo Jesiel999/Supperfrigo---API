@@ -46,7 +46,7 @@ app = FastAPI(
 )
 
 app.include_router(auth_router, prefix="/auth", tags=["Auth"])
-app.include_router(planejamento_router.router, prefix="/planejamento")
+app.include_router(planejamento_router.router, prefix="/planejamento", tags=["Planejamento"])
 app.include_router(menu_router.router, prefix="", tags=["Menu"])
 app.include_router(pipeline_router.router, prefix="/pipeline", tags=["Pipeline"])
 

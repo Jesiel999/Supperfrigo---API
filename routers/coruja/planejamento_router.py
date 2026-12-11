@@ -45,7 +45,7 @@ class PlanningRoute(APIRoute):
         return handle
 
 
-router = APIRouter(tags=["Planejamento Anual"], route_class=PlanningRoute)
+router = APIRouter()
 
 
 def _recalculate_goal(cur, goal_id: int) -> None:
