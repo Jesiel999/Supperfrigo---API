@@ -1,8 +1,8 @@
 from datetime import date
 from decimal import Decimal
-from typing import Literal
+from typing import Annotated, Literal
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, StringConstraints
 
 
 class PlanCreate(BaseModel):
@@ -91,9 +91,12 @@ class SwotCreate(BaseModel):
     impacto: int | None = Field(default=None, ge=1, le=5)
 
 
-class RetrospectiveCreate(BaseModel):
+class RetrospectiveUpdate(BaseModel):
     tipo: Literal["falha", "sucesso", "em_andamento"]
-    descricao: str = Field(min_length=2)
+    descricao: Annotated[str, StringConstraints(strip_whitespace=True, min_length=2)]
+
+
+class RetrospectiveCreate(RetrospectiveUpdate):
     indicador: str | None = None
     valor: Decimal | None = None
     unidade: str | None = None

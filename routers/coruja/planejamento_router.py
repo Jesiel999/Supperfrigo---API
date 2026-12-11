@@ -7,7 +7,7 @@ from decimal import Decimal
 from datetime import datetime
 import logging
 
-from fastapi.responses import StreamingResponse
+from fastapi.responses import Response, StreamingResponse
 from fastapi.routing import APIRoute
 import io
 import uuid
@@ -18,7 +18,7 @@ from mysql.connector import Error, errorcode
 from auth.planejamento import current_user, require_scope
 from database.planejamento import cursor
 from routers.schemas.planejamento import (ActionActualUpdate, ActionCreate, ActionExtension, GoalCreate, KpiCreate, KpiMeasurement,
-                         GoalQuarterUpdate, GoalTargetLink, PlanCreate, RetrospectiveCreate, SwotCreate, TargetActual,
+                         GoalQuarterUpdate, GoalTargetLink, PlanCreate, RetrospectiveCreate, RetrospectiveUpdate, SwotCreate, TargetActual,
                          TargetCreate, TaskCreate, TaskUpdate)
 logger = logging.getLogger(__name__)
 
@@ -31,7 +31,9 @@ class PlanningRoute(APIRoute):
             try:
                 return await handler(request)
             except Error as error:
-                if error.errno == errorcode.ER_NO_SUCH_TABLE and "pln_escopo_responsavel" in error.msg:
+                if error.errno == errorcode.ER_NO_SUCH_TABLE and "pln_retrospectiva_confirmacao" in error.msg:
+                    detail = "O banco do Planejamento precisa da migração 011_confirmacao_retrospectiva.sql."
+                elif error.errno == errorcode.ER_NO_SUCH_TABLE and "pln_escopo_responsavel" in error.msg:
                     detail = "O banco configurado para o Planejamento precisa da migração 009_estrutura_planejamento.sql."
                 elif error.errno == errorcode.ER_NO_SUCH_TABLE and "pln_" in error.msg:
                     detail = "As tabelas do Planejamento estão incompletas no banco configurado. Confira as migrações do módulo."
@@ -242,6 +244,8 @@ def plan_detail(plan_id: int, user: dict = Depends(current_user)):
         result["swot"] = cur.fetchall()
         cur.execute("SELECT * FROM pln_retrospectiva WHERE planejamento_id=%s ORDER BY retrospectiva_id", (plan_id,))
         result["retrospectiva"] = cur.fetchall()
+        cur.execute("SELECT 1 FROM pln_retrospectiva_confirmacao WHERE planejamento_id=%s", (plan_id,))
+        result["retrospectiva_confirmada"] = cur.fetchone() is not None
         cur.execute("SELECT objetivo_id,planejamento_id,nome,descricao,peso,progresso_pct,status,criado_em AS criado_at,atualizado_em AS updated_at,criado_por FROM pln_objetivo WHERE planejamento_id=%s ORDER BY objetivo_id", (plan_id,))
         result["objetivos"] = cur.fetchall()
         for goal in result["objetivos"]:
@@ -347,15 +351,84 @@ def add_swot(plan_id: int, data: SwotCreate, user: dict = Depends(current_user))
     return {"swot_id": row_id}
 
 
+def lock_retrospective(cur, plan_id: int, user: dict, *, allow_confirmed: bool = False) -> bool:
+    # A edição e a confirmação precisam obter o mesmo bloqueio, inclusive quando não há registros.
+    cur.execute(
+        "SELECT escopo_id FROM pln_planejamento WHERE planejamento_id=%s AND tenant_id=%s FOR UPDATE",
+        (plan_id, user["tenant_id"]),
+    )
+    plan = cur.fetchone()
+    if not plan:
+        raise HTTPException(404, "Planejamento não encontrado")
+    require_scope(user, plan["escopo_id"], write=True)
+
+    cur.execute("SELECT 1 FROM pln_retrospectiva_confirmacao WHERE planejamento_id=%s", (plan_id,))
+    confirmed = cur.fetchone() is not None
+    if confirmed and not allow_confirmed:
+        raise HTTPException(409, "A retrospectiva já foi confirmada e está disponível apenas para consulta.")
+    return confirmed
+
+
 @router.post("/plans/{plan_id}/retrospective", status_code=201)
 def add_retrospective(plan_id: int, data: RetrospectiveCreate, user: dict = Depends(current_user)):
-    plan = get_plan_scope(plan_id, user["tenant_id"])
-    require_scope(user, plan["escopo_id"], write=True)
-    with cursor() as (conn,cur):
-        cur.execute("INSERT INTO pln_retrospectiva (planejamento_id,tipo,descricao,indicador,valor,unidade,criado_por) VALUES (%s,%s,%s,%s,%s,%s,%s)",(plan_id,data.tipo,data.descricao,data.indicador,data.valor,data.unidade,user["id"]))
-        row_id=cur.lastrowid
+    with cursor() as (conn, cur):
+        lock_retrospective(cur, plan_id, user)
+        cur.execute(
+            """INSERT INTO pln_retrospectiva (planejamento_id,tipo,descricao,indicador,valor,unidade,criado_por)
+               VALUES (%s,%s,%s,%s,%s,%s,%s)""",
+            (plan_id, data.tipo, data.descricao, data.indicador, data.valor, data.unidade, user["id"]),
+        )
+        row_id = cur.lastrowid
         conn.commit()
-    return {"retrospectiva_id":row_id}
+    return {"retrospectiva_id": row_id}
+
+
+@router.put("/plans/{plan_id}/retrospective/confirmation")
+def confirm_retrospective(plan_id: int, user: dict = Depends(current_user)):
+    with cursor() as (conn, cur):
+        if not lock_retrospective(cur, plan_id, user, allow_confirmed=True):
+            cur.execute("SELECT 1 FROM pln_retrospectiva WHERE planejamento_id=%s LIMIT 1", (plan_id,))
+            if cur.fetchone() is None:
+                raise HTTPException(409, "Inclua pelo menos um registro antes de confirmar a retrospectiva.")
+            cur.execute(
+                """INSERT INTO pln_retrospectiva_confirmacao (planejamento_id,confirmado_em,confirmado_por)
+                   VALUES (%s,UTC_TIMESTAMP(),%s)""",
+                (plan_id, user["id"]),
+            )
+            conn.commit()
+    return {"retrospectiva_confirmada": True}
+
+
+@router.put("/plans/{plan_id}/retrospective/{item_id}")
+def edit_retrospective(plan_id: int, item_id: int, data: RetrospectiveUpdate, user: dict = Depends(current_user)):
+    with cursor() as (conn, cur):
+        lock_retrospective(cur, plan_id, user)
+        cur.execute(
+            "SELECT 1 FROM pln_retrospectiva WHERE planejamento_id=%s AND retrospectiva_id=%s",
+            (plan_id, item_id),
+        )
+        if cur.fetchone() is None:
+            raise HTTPException(404, "Registro de retrospectiva não encontrado")
+        cur.execute(
+            "UPDATE pln_retrospectiva SET tipo=%s, descricao=%s WHERE planejamento_id=%s AND retrospectiva_id=%s",
+            (data.tipo, data.descricao, plan_id, item_id),
+        )
+        conn.commit()
+    return {"retrospectiva_id": item_id}
+
+
+@router.delete("/plans/{plan_id}/retrospective/{item_id}", status_code=204)
+def delete_retrospective(plan_id: int, item_id: int, user: dict = Depends(current_user)) -> Response:
+    with cursor() as (conn, cur):
+        lock_retrospective(cur, plan_id, user)
+        cur.execute(
+            "DELETE FROM pln_retrospectiva WHERE planejamento_id=%s AND retrospectiva_id=%s",
+            (plan_id, item_id),
+        )
+        if not cur.rowcount:
+            raise HTTPException(404, "Registro de retrospectiva não encontrado")
+        conn.commit()
+    return Response(status_code=204)
 
 
 @router.post("/goals/{goal_id}/kpis", status_code=201)

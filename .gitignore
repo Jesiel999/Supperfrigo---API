@@ -9,4 +9,4 @@ __pycache__/
 /scripts/planejamento/demo-*.log
 Dockerfile
 docs.*
-/scripts/*
+/scripts.*
