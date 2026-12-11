@@ -2,7 +2,6 @@ from __future__ import annotations
 
 import os
 import re
-import secrets
 from decimal import Decimal
 from pathlib import Path
 
@@ -71,7 +70,6 @@ def main() -> None:
         cur.execute("INSERT INTO perfil (tenant_id,nome,descricao,cor,ativo,is_admin) VALUES (%s,'Demo Supervisor','Supervisor restrito a uma filial','#627d9a',1,0)", (tenant_id,))
         supervisor_profile = cur.lastrowid
 
-        password = secrets.token_urlsafe(15)
         cur.execute("INSERT INTO usuarios (username,nome,email,hashed_password,perfil_id,ativo) VALUES (%s,%s,%s,%s,%s,1)",
                     ("demo-admin", "Admin Demonstração", "demo-admin@local.test", "demo-login-local-only", admin_profile))
         admin_id = cur.lastrowid
@@ -156,12 +154,9 @@ def main() -> None:
         db.commit()
 
         env_file=ROOT / ".env.demo"
-        env_file.write_text(f"DEMO_PASSWORD={password}\nDEMO_TENANT_ID={tenant_id}\n",encoding="utf-8")
+        env_file.write_text(f"DEMO_TENANT_ID={tenant_id}\n",encoding="utf-8")
         print("Demonstração criada no banco coruja_bi_test.")
         print(f"Tenant de demonstração: {tenant_id}")
-        print("Usuário supervisor: demo-supervisor")
-        print("Usuário administrador: demo-admin")
-        print(f"Senha local: {password}")
     except Exception:
         db.rollback()
         raise

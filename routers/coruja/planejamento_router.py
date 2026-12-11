@@ -48,11 +48,6 @@ class PlanningRoute(APIRoute):
 router = APIRouter(tags=["Planejamento Anual"], route_class=PlanningRoute)
 
 
-@router.get("/health")
-def health():
-    return {"status": "ok", "service": "planejamento"}
-
-
 def _recalculate_goal(cur, goal_id: int) -> None:
     cur.execute(
         """UPDATE pln_objetivo o

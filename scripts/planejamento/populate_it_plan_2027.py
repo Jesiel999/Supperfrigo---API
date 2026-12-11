@@ -7,6 +7,7 @@ import sys
 import argparse
 from datetime import date, datetime
 from decimal import Decimal
+from getpass import getpass
 from pathlib import Path
 from urllib.error import HTTPError, URLError
 from urllib.parse import urlencode
@@ -52,16 +53,6 @@ def api(method: str, path: str, token: str | None = None, body: dict | None = No
         raise RuntimeError(f"{method} {path}: HTTP {error.code}: {error.read().decode('utf-8', 'replace')}") from error
     except URLError as error:
         raise RuntimeError(f"API de demonstração indisponível em {API}: {error}") from error
-
-
-def demo_password() -> str:
-    env_file = Path(__file__).with_name(".env.demo")
-    if not env_file.exists():
-        raise RuntimeError(f"Credenciais da demonstração não encontradas: {env_file}")
-    for line in env_file.read_text(encoding="utf-8").splitlines():
-        if line.startswith("DEMO_PASSWORD="):
-            return line.split("=", 1)[1]
-    raise RuntimeError("DEMO_PASSWORD não encontrada no ambiente local")
 
 
 def text(value) -> str:
@@ -218,7 +209,11 @@ def main(only_if_missing: bool = False):
     from database.planejamento import connection
     from routers.coruja.planejamento_router import STORAGE
 
-    auth = api("POST", "/auth/login", body={"username": "demo-admin", "password": demo_password()}, form=True)
+    username = os.environ.get("PLANEJAMENTO_USUARIO", "").strip()
+    if not username:
+        raise SystemExit("Informe a conta do BI em PLANEJAMENTO_USUARIO.")
+    password = os.environ.get("PLANEJAMENTO_SENHA") or getpass("Senha da conta do BI: ")
+    auth = api("POST", "/auth/login", body={"username": username, "password": password}, form=True)
     if not auth["usuario"].get("is_admin") or auth["usuario"].get("tenant_slug") != "demo-planejamento-local":
         raise RuntimeError("A carga exige a conta administrativa do tenant de demonstração do CORUJA.")
     token = auth["access_token"]
