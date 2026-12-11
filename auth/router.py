@@ -1,8 +1,10 @@
 from datetime import datetime, timedelta
+from uuid import uuid4
 
-from fastapi import APIRouter, Depends, HTTPException, status
+from fastapi import APIRouter, Depends, HTTPException, Request, status
 from fastapi.security import OAuth2PasswordBearer, OAuth2PasswordRequestForm
 from jose import JWTError, jwt
+from jose.exceptions import ExpiredSignatureError, JWTClaimsError
 from passlib.context import CryptContext
 from pydantic import BaseModel
 import logging
@@ -187,24 +189,35 @@ def _atualizar_ultimo_acesso(usuario_id: int):
         conn.close()
 
 
-# ── get_current_user — usado em todos os endpoints protegidos ──────
-async def get_current_user(token: str = Depends(oauth2)) -> dict:
-    exc = HTTPException(
+def _rejeitar_token(request: Request, motivo: str) -> HTTPException:
+    referencia = uuid4().hex
+    logger.warning("JWT rejeitado: referencia=%s rota=%r motivo=%s", referencia, request.url.path, motivo)
+    return HTTPException(
         status_code=status.HTTP_401_UNAUTHORIZED,
         detail="Token inválido ou expirado",
-        headers={"WWW-Authenticate": "Bearer"},
+        headers={"WWW-Authenticate": "Bearer", "X-Auth-Request-ID": referencia},
     )
+
+
+# ── get_current_user — usado em todos os endpoints protegidos ──────
+async def get_current_user(request: Request, token: str = Depends(oauth2)) -> dict:
     try:
         payload = jwt.decode(token, SECRET_KEY, algorithms=[ALGORITHM])
-        username = payload.get("sub")
-        if not username:
-            raise exc
-    except JWTError:
-        raise exc
+    except ExpiredSignatureError:
+        raise _rejeitar_token(request, "expirado") from None
+    except JWTClaimsError:
+        raise _rejeitar_token(request, "claims_invalidos") from None
+    except JWTError as erro:
+        motivo = "assinatura_invalida" if str(erro) == "Signature verification failed." else "jwt_invalido"
+        raise _rejeitar_token(request, motivo) from None
+
+    username = payload.get("sub")
+    if not username:
+        raise _rejeitar_token(request, "usuario_ausente_no_token")
 
     user = _buscar_usuario_raw(username)
     if not user or not user.get("ativo", 1):
-        raise exc
+        raise _rejeitar_token(request, "usuario_inexistente_ou_inativo")
 
     completo = _montar_usuario_completo(user, tenant_id=payload.get("tenant_id"))
     completo["_hashed_password"] = user["hashed_password"]
