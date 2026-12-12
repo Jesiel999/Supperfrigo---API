@@ -41,8 +41,9 @@ def _filtros(
     except (TypeError, ValueError):
         raise HTTPException(status_code=403, detail="Tenant do usuário inválido")
 
+    empresas_do_usuario = current_user.get("empresas")
     permitidas: set[int] = set()
-    for empresa in current_user.get("empresas") or []:
+    for empresa in empresas_do_usuario or []:
         try:
             permitidas.add(int(empresa["codigo"]))
         except (KeyError, TypeError, ValueError):
@@ -51,22 +52,32 @@ def _filtros(
     # Esta API representa posição atual; veículos fora do estoque são excluídos.
     where = ["tenant_id = %s", "ativo_no_estoque = 1"]
     params: list = [tenant_id]
-    if sem_empresas or not permitidas:
-        where.append("1 = 0")
-    elif id_empresa is not None:
-        solicitadas = set(id_empresa)
-        if not solicitadas.issubset(permitidas):
-            raise HTTPException(status_code=403, detail="Sem acesso a uma ou mais empresas")
-        if not solicitadas:
-            where.append("1 = 0")
-        else:
-            codigos = sorted(solicitadas)
-            where.append(f"id_empresa IN ({','.join(['%s'] * len(codigos))})")
-            params.extend(codigos)
-    else:
-        codigos = sorted(permitidas)
+    escolhidas = set(id_empresa) if id_empresa is not None else None
+    if sem_empresas:
+        escolhidas = set()
+    elif empresas_do_usuario == []:
+        # No cadastro do Coruja, uma lista vazia indica acesso sem
+        # restrição por empresa dentro de um tenant autorizado.
+        tenants = current_user.get("tenants") or []
+        permissoes = current_user.get("permissoes") or {}
+        pode_visualizar = current_user.get("is_admin") or (
+            "visualizar" in permissoes.get("estoque_veiculos", [])
+        )
+        if not any(tenant.get("id") == tenant_id for tenant in tenants) or not pode_visualizar:
+            raise HTTPException(status_code=403, detail="Sem acesso ao estoque de veículos neste tenant")
+    elif not permitidas:
+        escolhidas = set()
+    elif escolhidas is None:
+        escolhidas = permitidas
+    elif not escolhidas.issubset(permitidas):
+        raise HTTPException(status_code=403, detail="Sem acesso a uma ou mais empresas")
+
+    if escolhidas:
+        codigos = sorted(escolhidas)
         where.append(f"id_empresa IN ({','.join(['%s'] * len(codigos))})")
         params.extend(codigos)
+    elif escolhidas is not None:
+        where.append("1 = 0")
 
     if busca and busca.strip():
         termo = f"%{busca.strip()}%"
