@@ -16,9 +16,16 @@ conn = mysql.connector.connect(
 )
 try:
     cur = conn.cursor()
-    for migration in ("004_demo_ready.sql", "005_coruja_menu.sql", "006_retrospectiva_falha_sucesso.sql",
-                      "007_remover_retrospectiva_ti_2027.sql", "008_retrospectiva_em_andamento.sql",
-                      "009_estrutura_planejamento.sql"):
+    cur.execute("""SELECT 1 FROM information_schema.tables
+                   WHERE table_schema=DATABASE() AND table_name='pln_retrospectiva_confirmacao'""")
+    migrations = ["004_demo_ready.sql", "005_coruja_menu.sql"]
+    if cur.fetchone() is None:
+        # As cargas históricas que reescrevem retrospectivas rodam antes de habilitar a confirmação.
+        migrations.extend(("006_retrospectiva_falha_sucesso.sql", "007_remover_retrospectiva_ti_2027.sql",
+                           "008_retrospectiva_em_andamento.sql"))
+    migrations.extend(("009_estrutura_planejamento.sql", "011_confirmacao_retrospectiva.sql",
+                       "012_metas_e_historico_gerencial.sql", "013_historico_objetivos_kpis.sql"))
+    for migration in migrations:
         sql_path = directory / migration
         sql = re.sub(r"(?m)^\s*--.*(?:\n|$)", "", sql_path.read_text(encoding="utf-8"))
         for statement in sql.split(";"):

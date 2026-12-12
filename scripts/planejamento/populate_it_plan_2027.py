@@ -207,6 +207,7 @@ def main(only_if_missing: bool = False):
         raise SystemExit("Proteção: a sincronização só pode usar DB_NAME=coruja_bi_test")
     sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
     from database.planejamento import connection
+    from routers.coruja.planejamento_gerencial import registrar_avanco, registrar_avanco_objetivo
     from routers.coruja.planejamento_router import STORAGE
 
     username = os.environ.get("PLANEJAMENTO_USUARIO", "").strip()
@@ -274,6 +275,9 @@ def main(only_if_missing: bool = False):
             plan_row = cur.fetchone()
             if not plan_row:
                 raise RuntimeError("Planejamento não encontrado no banco local")
+            cur.execute("SELECT 1 FROM pln_retrospectiva_confirmacao WHERE planejamento_id=%s", (plan_id,))
+            if cur.fetchone() is not None:
+                raise RuntimeError("A retrospectiva já foi confirmada. Sincronização cancelada.")
             cur.execute("SELECT objetivo_id,nome,progresso_pct FROM pln_objetivo WHERE planejamento_id=%s ORDER BY objetivo_id FOR UPDATE", (plan_id,))
             old_goals = cur.fetchall()
             if len(old_goals) not in (0, 6):
@@ -290,6 +294,8 @@ def main(only_if_missing: bool = False):
 
             if goal_ids:
                 placeholders = ",".join(["%s"] * len(goal_ids))
+                for goal_id in goal_ids:
+                    registrar_avanco(cur, objetivo_id=goal_id, removida=True)
                 cur.execute(f"DELETE FROM pln_acao_5w2h WHERE objetivo_id IN ({placeholders})", tuple(goal_ids))
                 cur.execute(f"DELETE FROM pln_kpi WHERE objetivo_id IN ({placeholders})", tuple(goal_ids))
                 cur.execute(f"DELETE FROM pln_objetivo_meta WHERE objetivo_id IN ({placeholders})", tuple(goal_ids))
@@ -334,6 +340,7 @@ def main(only_if_missing: bool = False):
                     (goal_id, kpi_id, action["title"], action["why"], action["where"], action["start"], action["end"],
                      action["owners"], action["how"], action["cost"], user_id),
                 )
+                registrar_avanco(cur, acao_id=cur.lastrowid)
                 summaries[goal_id][action["quarter"]].append(action["title"])
 
             for goal_id in goal_ids:
@@ -356,6 +363,9 @@ def main(only_if_missing: bool = False):
 
             cur.execute("UPDATE pln_kpi k SET k.progresso_pct=COALESCE((SELECT AVG(a.progresso_pct) FROM pln_acao_5w2h a WHERE a.kpi_id=k.kpi_id),0) WHERE k.kpi_id IN (" + ",".join(["%s"] * len(kpi_ids)) + ")", tuple(kpi_ids))
             cur.execute("UPDATE pln_objetivo SET progresso_pct=0 WHERE planejamento_id=%s", (plan_id,))
+            for goal_id, kpi_id in zip(goal_ids, kpi_ids, strict=True):
+                registrar_avanco_objetivo(cur, goal_id, kpi_id)
+                registrar_avanco_objetivo(cur, goal_id)
             conn.commit()
         except Exception:
             conn.rollback()

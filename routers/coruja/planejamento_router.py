@@ -4,22 +4,26 @@ from tempfile import NamedTemporaryFile
 from fastapi import Body, File, Form, UploadFile, APIRouter, Depends, HTTPException, Query, Request
 import os
 from decimal import Decimal
-from datetime import datetime
+from datetime import date, datetime, timezone
 import logging
 
 from fastapi.responses import Response, StreamingResponse
 from fastapi.routing import APIRoute
 import io
 import uuid
+from typing import Literal
 from urllib.parse import quote
 from zoneinfo import ZoneInfo
 from mysql.connector import Error, errorcode
 
 from auth.planejamento import current_user, require_scope
 from database.planejamento import cursor
+from routers.coruja.planejamento_gerencial import (
+    FUSO_PLANEJAMENTO, calcular_serie, limite_utc, periodos_meta, registrar_avanco, registrar_avanco_objetivo,
+)
 from routers.schemas.planejamento import (ActionActualUpdate, ActionCreate, ActionExtension, GoalCreate, KpiCreate, KpiMeasurement,
                          GoalQuarterUpdate, GoalTargetLink, PlanCreate, RetrospectiveCreate, RetrospectiveUpdate, SwotCreate, TargetActual,
-                         TargetCreate, TaskCreate, TaskUpdate)
+                         TargetCreate, TargetMonthActual, TaskCreate, TaskUpdate)
 logger = logging.getLogger(__name__)
 
 
@@ -31,7 +35,13 @@ class PlanningRoute(APIRoute):
             try:
                 return await handler(request)
             except Error as error:
-                if error.errno == errorcode.ER_NO_SUCH_TABLE and "pln_retrospectiva_confirmacao" in error.msg:
+                if error.errno == errorcode.ER_NO_SUCH_TABLE and "pln_objetivo_kpi_avanco" in error.msg:
+                    detail = "O banco do Planejamento precisa da migração 013_historico_objetivos_kpis.sql."
+                elif error.errno == errorcode.ER_NO_SUCH_TABLE and any(
+                    tabela in error.msg for tabela in ("pln_meta_mes_realizado", "pln_acao_avanco")
+                ):
+                    detail = "O banco do Planejamento precisa da migração 012_metas_e_historico_gerencial.sql."
+                elif error.errno == errorcode.ER_NO_SUCH_TABLE and "pln_retrospectiva_confirmacao" in error.msg:
                     detail = "O banco do Planejamento precisa da migração 011_confirmacao_retrospectiva.sql."
                 elif error.errno == errorcode.ER_NO_SUCH_TABLE and "pln_escopo_responsavel" in error.msg:
                     detail = "O banco configurado para o Planejamento precisa da migração 009_estrutura_planejamento.sql."
@@ -70,6 +80,7 @@ def _recalculate_goal(cur, goal_id: int) -> None:
                          WHERE om.meta_id=mt.meta_id),mt.progresso_objetivos_pct)
                     WHERE EXISTS (SELECT 1 FROM pln_objetivo_meta om WHERE om.meta_id=mt.meta_id
                       AND om.objetivo_id=%s)""", (goal_id,))
+    registrar_avanco_objetivo(cur, goal_id)
 
 def scope_access(user):
     if user["is_admin"] or user.get("is_diretor") or user.get("is_gestao_geral"):
@@ -194,6 +205,49 @@ def list_plans(ano: int | None = Query(default=None, ge=2000, le=2200), user: di
         return plans
 
 
+@router.get("/management")
+def management(
+    ano: int = Query(ge=2000, le=2200),
+    granularidade: Literal["dia", "semana", "mes", "trimestre", "ano"] = "mes",
+    trimestre: int | None = Query(default=None, ge=1, le=4),
+    empresa_id: int | None = None,
+    escopo_id: int | None = None,
+    responsavel: str | None = None,
+    agrupar: Literal["empresa", "unidade", "area", "responsavel"] = "empresa",
+    user: dict = Depends(current_user),
+):
+    inicio = date(ano, 1 if trimestre is None else trimestre * 3 - 2, 1)
+    finais = {1: date(ano, 3, 31), 2: date(ano, 6, 30), 3: date(ano, 9, 30), 4: date(ano, 12, 31)}
+    fim = min(finais[trimestre or 4], planning_date())
+    acesso, parametros = scope_access(user)
+    with cursor() as (_, cur):
+        cur.execute(
+            "WITH RECURSIVE " + acesso + """
+            SELECT h.acao_id,h.responsavel,h.progresso_pct,h.removida,h.registrado_em,
+                   e.escopo_id, CASE WHEN e.tipo='empresa' THEN e.escopo_id ELSE c.escopo_id END AS empresa_id,
+                   CASE WHEN e.tipo='empresa' THEN e.nome ELSE c.nome END AS empresa,
+                   CASE WHEN e.tipo='filial' AND (c.nome IS NULL OR LOWER(c.nome)<>'corporativo') THEN e.nome END AS unidade,
+                   CASE WHEN (e.tipo='filial' AND LOWER(c.nome)='corporativo') OR e.tipo='corporativo' THEN e.nome END AS area
+              FROM pln_acao_avanco h JOIN pln_planejamento p USING (planejamento_id)
+              JOIN acessiveis a ON a.escopo_id=p.escopo_id JOIN pln_escopo e ON e.escopo_id=p.escopo_id
+              LEFT JOIN pln_escopo c ON c.escopo_id=e.pai_escopo_id AND c.tipo='empresa'
+             WHERE p.tenant_id=%s AND p.ano=%s AND h.registrado_em<%s
+             ORDER BY h.registrado_em,h.evento_id
+            """,
+            (*parametros, user["tenant_id"], ano, limite_utc(fim)),
+        )
+        eventos = cur.fetchall()
+
+    filtros = {campo: valor for campo, valor in {
+        "empresa_id": empresa_id, "escopo_id": escopo_id, "responsavel": responsavel,
+    }.items() if valor is not None}
+    serie, grupos = calcular_serie(eventos, inicio, fim, granularidade, filtros, agrupar)
+    responsaveis = sorted({evento["responsavel"] for evento in eventos if all(
+        evento.get(campo) == valor for campo, valor in filtros.items() if campo != "responsavel"
+    )})
+    return {"serie": serie, "grupos": grupos, "responsaveis": responsaveis}
+
+
 @router.post("/plans", status_code=201)
 def create_plan(data: PlanCreate, user: dict = Depends(current_user)):
     require_scope(user, data.escopo_id, write=True)
@@ -240,6 +294,19 @@ def plan_detail(plan_id: int, user: dict = Depends(current_user)):
         for target in result["metas"]:
             cur.execute("SELECT trimestre,valor_meta,valor_realizado,progresso_pct,progresso_objetivos_pct FROM pln_meta_trimestre WHERE meta_id=%s ORDER BY trimestre", (target["meta_id"],))
             target["trimestres"] = cur.fetchall()
+            if target["tipo"] == "receita":
+                cur.execute(
+                    """SELECT ((mes - 1) DIV 3) + 1 AS trimestre, SUM(valor_realizado) AS realizado
+                       FROM pln_meta_mes_realizado WHERE meta_id=%s GROUP BY trimestre""",
+                    (target["meta_id"],),
+                )
+                por_trimestre = {r["trimestre"]: r["realizado"] for r in cur.fetchall()}
+                for trimestre in target["trimestres"]:
+                    if trimestre["trimestre"] in por_trimestre:
+                        realizado = por_trimestre[trimestre["trimestre"]]
+                        meta = trimestre["valor_meta"]
+                        trimestre["valor_realizado"] = realizado
+                        trimestre["progresso_pct"] = min(100, max(0, realizado * 100 / meta)) if meta else 0
         cur.execute("SELECT * FROM pln_swot WHERE planejamento_id=%s ORDER BY quadrante,swot_id", (plan_id,))
         result["swot"] = cur.fetchall()
         cur.execute("SELECT * FROM pln_retrospectiva WHERE planejamento_id=%s ORDER BY retrospectiva_id", (plan_id,))
@@ -267,6 +334,7 @@ def add_goal(plan_id: int, data: GoalCreate, user: dict = Depends(current_user))
     with cursor() as (conn, cur):
         cur.execute("INSERT INTO pln_objetivo (planejamento_id,nome,descricao,peso,criado_por) VALUES (%s,%s,%s,%s,%s)", (plan_id, data.nome.strip(), data.descricao, data.peso, user["id"]))
         goal_id = cur.lastrowid
+        registrar_avanco_objetivo(cur, goal_id)
         conn.commit()
     return {"objetivo_id": goal_id, "nome": data.nome, "progresso_pct": 0, "status": "planejado"}
 
@@ -275,6 +343,8 @@ def add_goal(plan_id: int, data: GoalCreate, user: dict = Depends(current_user))
 def add_target(plan_id: int, data: TargetCreate, user: dict = Depends(current_user)):
     plan = get_plan_scope(plan_id, user["tenant_id"])
     require_scope(user, plan["escopo_id"], write=True)
+    if data.tipo == "receita" and sum(data.trimestres) != data.valor_anual:
+        raise HTTPException(422, "A soma das quatro metas trimestrais deve ser igual à meta anual.")
     with cursor() as (conn, cur):
         cur.execute("INSERT INTO pln_meta (planejamento_id,nome,tipo,unidade,valor_anual,criado_por) VALUES (%s,%s,%s,%s,%s,%s)", (plan_id,data.nome,data.tipo,data.unidade,data.valor_anual,user["id"]))
         target_id = cur.lastrowid
@@ -284,19 +354,77 @@ def add_target(plan_id: int, data: TargetCreate, user: dict = Depends(current_us
     return {"meta_id": target_id, "nome": data.nome}
 
 
+def meta_do_usuario(cur, target_id, user, *, editar=False):
+    consulta = """SELECT m.meta_id,m.tipo,m.valor_anual,p.ano,p.escopo_id FROM pln_meta m
+                    JOIN pln_planejamento p USING (planejamento_id)
+                   WHERE m.meta_id=%s AND p.tenant_id=%s"""
+    cur.execute(consulta + (" FOR UPDATE" if editar else ""), (target_id, user["tenant_id"]))
+    meta = cur.fetchone()
+    if not meta:
+        raise HTTPException(404, "Meta não encontrada")
+    require_scope(user, meta["escopo_id"], write=editar)
+    return meta
+
+
+@router.get("/targets/{target_id}/periods")
+def target_periods(
+    target_id: int, granularidade: Literal["semana", "mes", "trimestre", "ano"] = "mes",
+    user: dict = Depends(current_user),
+):
+    with cursor() as (_, cur):
+        meta = meta_do_usuario(cur, target_id, user)
+        cur.execute("SELECT trimestre,valor_meta,valor_realizado FROM pln_meta_trimestre WHERE meta_id=%s", (target_id,))
+        trimestres = cur.fetchall()
+        cur.execute("SELECT mes,valor_realizado FROM pln_meta_mes_realizado WHERE meta_id=%s", (target_id,))
+        realizados = {r["mes"]: r["valor_realizado"] for r in cur.fetchall()}
+    return periodos_meta(meta["ano"], meta["valor_anual"], trimestres, realizados, granularidade)
+
+
+@router.put("/targets/{target_id}/months/{mes}")
+def save_month_actual(target_id: int, mes: int, data: TargetMonthActual, user: dict = Depends(current_user)):
+    if not 1 <= mes <= 12:
+        raise HTTPException(422, "Informe um mês de 1 a 12")
+    with cursor() as (conn, cur):
+        meta = meta_do_usuario(cur, target_id, user, editar=True)
+        if meta["tipo"] != "receita":
+            raise HTTPException(422, "O fechamento mensal é destinado a metas de faturamento.")
+        trimestre = (mes - 1) // 3 + 1
+        cur.execute(
+            """SELECT 1 FROM pln_meta_trimestre q WHERE q.meta_id=%s AND q.trimestre=%s
+                 AND q.valor_realizado IS NOT NULL AND NOT EXISTS (
+                   SELECT 1 FROM pln_meta_mes_realizado m WHERE m.meta_id=q.meta_id
+                     AND m.mes BETWEEN q.trimestre * 3 - 2 AND q.trimestre * 3
+                 )""", (target_id, trimestre),
+        )
+        if cur.fetchone() and not data.substituir_trimestre_anterior:
+            raise HTTPException(409, "Confirme a substituição do realizado trimestral pelo fechamento mensal.")
+        cur.execute(
+            """INSERT INTO pln_meta_mes_realizado (meta_id,mes,valor_realizado,registrado_por)
+               VALUES (%s,%s,%s,%s) ON DUPLICATE KEY UPDATE
+               valor_realizado=VALUES(valor_realizado),registrado_por=VALUES(registrado_por)""",
+            (target_id, mes, data.valor_realizado, user["id"]),
+        )
+        conn.commit()
+    return {"meta_id": target_id, "mes": mes, "valor_realizado": data.valor_realizado}
+
+
 @router.patch("/targets/{target_id}/quarters/{quarter}")
 def update_target_actual(target_id: int, quarter: int, data: TargetActual, user: dict = Depends(current_user)):
-    if quarter not in range(1,5): raise HTTPException(status_code=422,detail="Trimestre deve ser de 1 a 4")
-    with cursor() as (_,cur):
-        cur.execute("""SELECT p.escopo_id,tq.valor_meta FROM pln_meta m JOIN pln_planejamento p USING(planejamento_id)
-                         JOIN pln_meta_trimestre tq USING(meta_id)
-                        WHERE m.meta_id=%s AND tq.trimestre=%s AND p.tenant_id=%s""",(target_id,quarter,user["tenant_id"]))
-        row=cur.fetchone()
-    if not row: raise HTTPException(status_code=404,detail="Meta trimestral não encontrada")
-    require_scope(user,row["escopo_id"],write=True)
-    ratio=(data.valor_realizado/row["valor_meta"]*100) if row["valor_meta"] else Decimal("0")
-    progress=min(100,max(0,float(ratio)))
-    with cursor() as (conn,cur):
+    if not 1 <= quarter <= 4:
+        raise HTTPException(422, "Trimestre deve ser de 1 a 4")
+    with cursor() as (conn, cur):
+        meta = meta_do_usuario(cur, target_id, user, editar=True)
+        if meta["tipo"] == "receita":
+            cur.execute("SELECT 1 FROM pln_meta_mes_realizado WHERE meta_id=%s AND mes BETWEEN %s AND %s LIMIT 1",
+                        (target_id, quarter * 3 - 2, quarter * 3))
+            if cur.fetchone() is not None:
+                raise HTTPException(409, "Este trimestre é consolidado pelos fechamentos mensais.")
+        cur.execute("SELECT valor_meta FROM pln_meta_trimestre WHERE meta_id=%s AND trimestre=%s", (target_id, quarter))
+        row = cur.fetchone()
+        if row is None:
+            raise HTTPException(404, "Meta trimestral não encontrada")
+        ratio = data.valor_realizado * 100 / row["valor_meta"] if row["valor_meta"] else Decimal(0)
+        progress = min(100, max(0, float(ratio)))
         cur.execute("UPDATE pln_meta_trimestre SET valor_realizado=%s,progresso_pct=%s WHERE meta_id=%s AND trimestre=%s",(data.valor_realizado,progress,target_id,quarter))
         conn.commit()
     return {"meta_id":target_id,"trimestre":quarter,"progresso_pct":progress}
@@ -431,6 +559,35 @@ def delete_retrospective(plan_id: int, item_id: int, user: dict = Depends(curren
     return Response(status_code=204)
 
 
+@router.get("/goals/{goal_id}/progress-history")
+def goal_progress_history(goal_id: int, kpi_id: int | None = None, user: dict = Depends(current_user)):
+    with cursor() as (_, cur):
+        cur.execute(
+            """SELECT p.escopo_id FROM pln_objetivo o JOIN pln_planejamento p USING (planejamento_id)
+               WHERE o.objetivo_id=%s AND p.tenant_id=%s""", (goal_id, user["tenant_id"]),
+        )
+        scope = cur.fetchone()
+        if scope is None:
+            raise HTTPException(404, "Objetivo não encontrado.")
+        require_scope(user, scope["escopo_id"])
+        if kpi_id is not None:
+            cur.execute("SELECT 1 FROM pln_kpi WHERE kpi_id=%s AND objetivo_id=%s", (kpi_id, goal_id))
+            if cur.fetchone() is None:
+                raise HTTPException(404, "KPI não encontrado neste objetivo.")
+        cur.execute(
+            """SELECT registrado_em,progresso_pct,valor_atual,origem FROM pln_objetivo_kpi_avanco
+               WHERE objetivo_id=%s AND kpi_id <=> %s ORDER BY registrado_em,evento_id""",
+            (goal_id, kpi_id),
+        )
+        historico = cur.fetchall()
+
+    for ponto in historico:
+        momento = ponto["registrado_em"].replace(tzinfo=timezone.utc).astimezone(FUSO_PLANEJAMENTO)
+        ponto["registrado_em"] = momento
+        ponto["dia"] = momento.date()
+    return historico
+
+
 @router.post("/goals/{goal_id}/kpis", status_code=201)
 def add_kpi(goal_id: int, data: KpiCreate, user: dict = Depends(current_user)):
     with cursor() as (_, cur):
@@ -443,6 +600,7 @@ def add_kpi(goal_id: int, data: KpiCreate, user: dict = Depends(current_user)):
         cur.fetchone()
         cur.execute("INSERT INTO pln_kpi (objetivo_id,nome,unidade,periodicidade,direcao,valor_meta,peso,origem_progresso,criado_por) VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s)", (goal_id,data.nome,data.unidade,data.periodicidade,data.direcao,data.valor_meta,data.peso,data.origem_progresso,user["id"]))
         kpi_id = cur.lastrowid
+        registrar_avanco_objetivo(cur, goal_id, kpi_id)
         _recalculate_goal(cur, goal_id)
         conn.commit()
     return {"kpi_id": kpi_id,"nome":data.nome,"progresso_pct":0}
@@ -472,6 +630,7 @@ def add_measurement(kpi_id: int, data: KpiMeasurement, user: dict = Depends(curr
         cur.fetchone()
         cur.execute("INSERT INTO pln_kpi_valor_periodo (kpi_id,periodo_inicio,periodo_fim,valor_realizado,observacao,criado_por) VALUES (%s,%s,%s,%s,%s,%s) ON DUPLICATE KEY UPDATE valor_realizado=VALUES(valor_realizado),observacao=VALUES(observacao)", (kpi_id,data.periodo_inicio,data.periodo_fim,data.valor_realizado,data.observacao,user["id"]))
         cur.execute("UPDATE pln_kpi SET valor_atual=%s,progresso_pct=%s WHERE kpi_id=%s", (data.valor_realizado,progress,kpi_id))
+        registrar_avanco_objetivo(cur, kpi["objetivo_id"], kpi_id)
         _recalculate_goal(cur,kpi["objetivo_id"])
         conn.commit()
     return {"kpi_id":kpi_id,"valor_atual":data.valor_realizado,"progresso_pct":progress}
@@ -492,6 +651,7 @@ def add_action(goal_id: int, data: ActionCreate, user: dict = Depends(current_us
     with cursor() as (conn,cur):
         cur.execute("INSERT INTO pln_acao_5w2h (objetivo_id,kpi_id,o_que,por_que,onde,quando_inicio,quando_fim,responsavel_texto,como,custo_previsto,despesa_prevista,status,criado_por) VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,'novo',%s)", (goal_id,data.kpi_id,data.o_que,data.por_que,data.onde,data.quando_inicio,data.quando_fim,data.responsavel_texto,data.como,data.custo_previsto,data.despesa_prevista,user["id"]))
         action_id=cur.lastrowid
+        registrar_avanco(cur, acao_id=action_id)
         refresh_execution(cur,goal_id,data.kpi_id)
         conn.commit()
     return {"acao_id":action_id,"progresso_pct":0}
@@ -507,6 +667,7 @@ def refresh_execution(cur, goal_id, kpi_id):
         SELECT COALESCE(AVG(a.progresso_pct),0)
         FROM pln_acao_5w2h a WHERE a.kpi_id=k.kpi_id)
         WHERE k.kpi_id=%s AND k.origem_progresso='execucao'""", (kpi_id,))
+    registrar_avanco_objetivo(cur, goal_id, kpi_id)
     _recalculate_goal(cur, goal_id)
 
 
@@ -526,8 +687,9 @@ def move_action(action_id: int, status: str = Body(embed=True), user: dict = Dep
                     (status,ACTION_WEIGHTS[status],action_id))
         labels = {"novo":"Novo","em_andamento":"Em andamento","pausado":"Pausado","concluido":"Concluído"}
         if row["status"] != status:
-            note = f'{labels[row["status"]]} → {labels[status]}'
+            note = f'{labels[row["status"]]} → {labels[status]} · {ACTION_WEIGHTS[status]}%'
             cur.execute("INSERT INTO pln_acao_historico(acao_id,texto,criado_por) VALUES(%s,%s,%s)",(action_id,note,user["id"]))
+            registrar_avanco(cur, acao_id=action_id)
         refresh_execution(cur,row["objetivo_id"],row["kpi_id"])
         conn.commit()
     return {"status":status}
@@ -756,6 +918,7 @@ def deploy_goal(goal_id:int, plan_id:int, user:dict=Depends(current_user)):
             raise HTTPException(409,"Este objetivo já existe na filial")
         c.execute("INSERT INTO pln_objetivo(planejamento_id,nome,descricao,peso,criado_por) VALUES(%s,%s,%s,%s,%s)",(plan_id,g["nome"],g["descricao"],g["peso"],user["id"]))
         new_goal=c.lastrowid
+        registrar_avanco_objetivo(c, new_goal)
         c.execute("""INSERT INTO pln_objetivo_trimestre(objetivo_id,trimestre,descricao_entrega,criado_por)
           SELECT %s,trimestre,descricao_entrega,%s FROM pln_objetivo_trimestre WHERE objetivo_id=%s""",(new_goal,user["id"],goal_id))
         c.execute("SELECT kpi_id FROM pln_kpi WHERE objetivo_id=%s",(goal_id,))
@@ -765,11 +928,13 @@ def deploy_goal(goal_id:int, plan_id:int, user:dict=Depends(current_user)):
             cols="nome,unidade,valor_meta,periodicidade,direcao,origem_progresso,peso"
             c.execute(f"INSERT INTO pln_kpi(objetivo_id,criado_por,{cols}) SELECT %s,%s,{cols} FROM pln_kpi WHERE kpi_id=%s",(new_goal,user["id"],old))
             mapping[old]=c.lastrowid
+            registrar_avanco_objetivo(c, new_goal, mapping[old])
         c.execute("SELECT acao_id,kpi_id FROM pln_acao_5w2h WHERE objetivo_id=%s",(goal_id,))
         for a in c.fetchall():
             cols="o_que,por_que,onde,quando_inicio,quando_fim,responsavel_usuario_id,responsavel_texto,como,custo_previsto,despesa_prevista"
             c.execute(f"INSERT INTO pln_acao_5w2h(objetivo_id,kpi_id,criado_por,{cols}) SELECT %s,%s,%s,{cols} FROM pln_acao_5w2h WHERE acao_id=%s",(new_goal,mapping.get(a["kpi_id"]),user["id"],a["acao_id"]))
             action=c.lastrowid
+            registrar_avanco(c, acao_id=action)
             c.execute("""INSERT INTO pln_tarefa(acao_id,nome,descricao,ordem,vencimento,criado_por)
               SELECT %s,nome,descricao,ordem,vencimento,%s FROM pln_tarefa WHERE acao_id=%s""",(action,user["id"],a["acao_id"]))
         conn.commit()
@@ -797,6 +962,71 @@ def edit_swot(plan_id:int,item_id:int,data:SwotCreate,user:dict=Depends(current_
     return {"salvo":True}
 
 
+@router.delete("/plans/{plan_id}/swot/{item_id}", status_code=204)
+def delete_swot(plan_id: int, item_id: int, user: dict = Depends(current_user)) -> Response:
+    return delete_plan_record(plan_id, item_id, "pln_swot", "swot_id", "Fator SWOT", user)
+
+
+@router.delete("/plans/{plan_id}/targets/{target_id}", status_code=204)
+def delete_target(plan_id: int, target_id: int, user: dict = Depends(current_user)) -> Response:
+    return delete_plan_record(plan_id, target_id, "pln_meta", "meta_id", "Meta", user)
+
+
+def delete_plan_record(plan_id, item_id, table, key, label, user):
+    plan = get_plan_scope(plan_id, user["tenant_id"])
+    require_scope(user, plan["escopo_id"], write=True)
+    with cursor() as (conn, cur):
+        cur.execute(f"DELETE FROM {table} WHERE planejamento_id=%s AND {key}=%s", (plan_id, item_id))
+        if not cur.rowcount:
+            raise HTTPException(404, f"{label} não encontrado.")
+        conn.commit()
+    return Response(status_code=204)
+
+
+@router.delete("/plans/{plan_id}/goals/{goal_id}", status_code=204)
+def delete_goal(plan_id: int, goal_id: int, user: dict = Depends(current_user)) -> Response:
+    plan = get_plan_scope(plan_id, user["tenant_id"])
+    require_scope(user, plan["escopo_id"], write=True)
+    with cursor() as (conn, cur):
+        cur.execute("SELECT objetivo_id FROM pln_objetivo WHERE planejamento_id=%s AND objetivo_id=%s FOR UPDATE",
+                    (plan_id, goal_id))
+        if cur.fetchone() is None:
+            raise HTTPException(404, "Objetivo não encontrado.")
+        registrar_avanco(cur, objetivo_id=goal_id, removida=True)
+        cur.execute("DELETE FROM pln_objetivo WHERE objetivo_id=%s", (goal_id,))
+        cur.execute(
+            """UPDATE pln_meta_trimestre mt JOIN pln_meta m USING (meta_id)
+               SET mt.progresso_objetivos_pct=COALESCE((
+                   SELECT SUM(q.progresso_pct*om.peso_contribuicao)/NULLIF(SUM(om.peso_contribuicao),0)
+                   FROM pln_objetivo_meta om JOIN pln_objetivo_trimestre q USING (objetivo_id)
+                   WHERE om.meta_id=mt.meta_id AND q.trimestre=mt.trimestre
+               ),0) WHERE m.planejamento_id=%s""",
+            (plan_id,),
+        )
+        conn.commit()
+    return Response(status_code=204)
+
+
+@router.delete("/goals/{goal_id}/kpis/{kpi_id}", status_code=204)
+def delete_kpi(goal_id: int, kpi_id: int, user: dict = Depends(current_user)) -> Response:
+    with cursor() as (conn, cur):
+        cur.execute(
+            """SELECT p.escopo_id FROM pln_objetivo o JOIN pln_planejamento p USING (planejamento_id)
+               WHERE o.objetivo_id=%s AND p.tenant_id=%s FOR UPDATE""",
+            (goal_id, user["tenant_id"]),
+        )
+        scope = cur.fetchone()
+        if scope is None:
+            raise HTTPException(404, "Objetivo não encontrado.")
+        require_scope(user, scope["escopo_id"], write=True)
+        cur.execute("DELETE FROM pln_kpi WHERE objetivo_id=%s AND kpi_id=%s", (goal_id, kpi_id))
+        if not cur.rowcount:
+            raise HTTPException(404, "KPI não encontrado.")
+        _recalculate_goal(cur, goal_id)
+        conn.commit()
+    return Response(status_code=204)
+
+
 @router.put("/plans/{plan_id}/actions/{action_id}")
 def edit_action(plan_id:int,action_id:int,data:ActionCreate,user:dict=Depends(current_user)):
     require_scope(user,get_plan_scope(plan_id,user["tenant_id"])["escopo_id"],write=True)
@@ -817,5 +1047,6 @@ def edit_action(plan_id:int,action_id:int,data:ActionCreate,user:dict=Depends(cu
                    (action_id,"Dados da ação atualizados",user["id"]))
         for kpi in {row["kpi_id"],data.kpi_id}:
             refresh_execution(c,row["objetivo_id"],kpi)
+        registrar_avanco(c, acao_id=action_id)
         conn.commit()
     return {"salvo":True}

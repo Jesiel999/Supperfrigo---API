@@ -75,6 +75,10 @@ class TargetActual(BaseModel):
     valor_realizado: Decimal
 
 
+class TargetMonthActual(TargetActual):
+    substituir_trimestre_anterior: bool = False
+
+
 class GoalQuarterUpdate(BaseModel):
     progresso_pct: Decimal = Field(ge=0, le=100)
     descricao_entrega: str | None = None
